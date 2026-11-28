@@ -50,7 +50,7 @@
     "url": "https://github.com/aravhawk/cc-switch/issues"
   },
   "homepage": "https://github.com/aravhawk/cc-switch#readme",
-  "packageManager": "pnpm@11.3.0",
+  "packageManager": "pnpm@11.29.0",
   "engines": {
     "node": ">=22.12.0"
   },
