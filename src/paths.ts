@@ -1,14 +1,37 @@
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve, isAbsolute } from 'node:path';
 import { assertValidProfileName } from './validation.js';
+
+/**
+ * Set by `--run` and `--shell-env` next to CLAUDE_CONFIG_DIR: the Claude config directory that was in
+ * effect before CLAUDE_CONFIG_DIR was pointed at an isolated directory ("" = the default ~/.claude).
+ * Lets cc-switch run inside a parallel session and still operate on the user's main config.
+ */
+export const OUTER_CONFIG_DIR_ENV = 'CC_SWITCH_OUTER_CLAUDE_CONFIG_DIR';
 
 /**
  * Claude Code honors CLAUDE_CONFIG_DIR as a replacement for ~/.claude, so cc-switch does too.
  * CC_SWITCH_HOME relocates cc-switch's own store (mainly useful for tests and sandboxes).
  * Both are resolved lazily so they can change at runtime.
+ *
+ * When CLAUDE_CONFIG_DIR points at one of cc-switch's isolated (parallel) directories, global commands
+ * must not treat it as the main config: switching there would overwrite a profile's saved settings
+ * with the isolated copy. The outer directory recorded at launch is used instead.
  */
 export function getClaudeDir(): string {
-  return process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), '.claude');
+  const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
+  if (configured && isolatedProfileOf(configured) !== undefined) {
+    const outer = process.env[OUTER_CONFIG_DIR_ENV];
+    if (outer === undefined) {
+      throw new Error(
+        `CLAUDE_CONFIG_DIR points at an isolated cc-switch directory (${configured}), not at your main Claude config. ` +
+        'Unset CLAUDE_CONFIG_DIR, or use a shell where it is not set.'
+      );
+    }
+    return outer.trim() || join(homedir(), '.claude');
+  }
+  return configured || join(homedir(), '.claude');
 }
 
 export function getClaudeSettingsPath(): string {
@@ -25,6 +48,41 @@ export function getProfilesDir(): string {
 
 export function getStateFilePath(): string {
   return join(getCcSwitchDir(), 'state.json');
+}
+
+/** Root of the isolated Claude config directories used to run profiles in parallel. */
+export function getParallelRoot(): string {
+  return resolve(getCcSwitchDir(), 'parallel');
+}
+
+/**
+ * Isolated CLAUDE_CONFIG_DIR of a profile. Always absolute: Claude Code keys the macOS Keychain entry
+ * to this exact string, so it must not depend on the current directory.
+ */
+export function getParallelDir(profileName: string): string {
+  assertValidProfileName(profileName);
+  return join(getParallelRoot(), profileName);
+}
+
+function realOrResolved(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function firstSegmentInside(root: string, path: string): string | undefined {
+  const rel = relative(root, path);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return undefined;
+  return rel.split(/[\\/]/)[0];
+}
+
+/** Profile name if `dir` is (or is inside) an isolated parallel directory, otherwise undefined. */
+export function isolatedProfileOf(dir: string): string | undefined {
+  const root = getParallelRoot();
+  // Compare both the literal and the symlink-resolved forms (macOS /tmp -> /private/tmp, dirs not created yet).
+  return firstSegmentInside(root, resolve(dir)) ?? firstSegmentInside(realOrResolved(root), realOrResolved(dir));
 }
 
 export interface ManagedPathDefinition {

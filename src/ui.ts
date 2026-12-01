@@ -4,6 +4,7 @@ import type { Provider } from './providers/types.js';
 import { PROVIDER_CATEGORY_LABELS } from './providers/types.js';
 import { providerNeedsKey } from './providers/index.js';
 import type { ProfileDetails } from './profiles.js';
+import type { IsolatedInfo } from './parallel.js';
 
 export { pc };
 
@@ -145,4 +146,23 @@ export function formatProviderSummary(provider: Provider): string {
   }
   lines.push(`Docs:  ${provider.docsUrl}`);
   return lines.join('\n');
+}
+
+export function printIsolatedList(entries: IsolatedInfo[]): void {
+  if (entries.length === 0) {
+    console.log('No isolated directories. Start one with: cc-switch --run <profile>');
+    return;
+  }
+  const nameWidth = Math.max(...entries.map(e => e.name.length), 4);
+  console.log(pc.bold('\nIsolated directories:'));
+  for (const entry of entries) {
+    const notes: string[] = [];
+    if (!entry.profileExists) notes.push(pc.yellow('profile missing'));
+    if (entry.hasSessions) notes.push('sessions');
+    if (entry.hasLoginFile) notes.push('login');
+    if (entry.settingsChanged) notes.push('settings changed in session');
+    if (!entry.syncedAt) notes.push('not synced');
+    console.log(`  ${padEnd(entry.name, nameWidth)}  ${pc.dim(entry.dir)}${notes.length > 0 ? `  ${notes.join(', ')}` : ''}`);
+  }
+  console.log();
 }

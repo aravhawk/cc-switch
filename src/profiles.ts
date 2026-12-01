@@ -96,7 +96,7 @@ function tempSibling(path: string): string {
 type SyncResult = 'copied' | 'source-missing';
 
 /** Copy `source` over `dest` without ever leaving `dest` half-written. */
-async function replacePath(source: string, dest: string): Promise<SyncResult> {
+export async function replacePath(source: string, dest: string): Promise<SyncResult> {
   let sourceStat;
   try {
     sourceStat = await fsStat(source);
@@ -170,8 +170,10 @@ async function applyManagedTransition(targetProfile: string, plan: ManagedTransi
 // --- Helpers ---
 
 export async function checkClaudeSettings(): Promise<void> {
+  // Resolved outside the try: a misconfigured CLAUDE_CONFIG_DIR has its own, more precise error.
+  const settingsPath = getClaudeSettingsPath();
   try {
-    await access(getClaudeSettingsPath());
+    await access(settingsPath);
   } catch {
     throw new Error(MISSING_SETTINGS_MESSAGE);
   }
@@ -690,3 +692,47 @@ export async function getProfileConnection(profileName: string): Promise<{
     providerLabel: summary.providerLabel,
   };
 }
+
+// --- Read-only snapshot (parallel profiles) ---
+
+export interface ProfileSnapshot {
+  name: string;
+  /** settings.json text of the profile (the live file for the globally active profile) */
+  settingsText: string;
+  /** True when the profile is the globally active one */
+  isActive: boolean;
+  type: ProfileType;
+  /** Managed path name -> where its authoritative copy lives right now */
+  managedSources: Record<string, string>;
+}
+
+/**
+ * Everything needed to reproduce a profile elsewhere, without writing anything. For the globally
+ * active profile the live files are authoritative; otherwise the stored copies are. If a global switch
+ * happens while this runs, the read is retried so the result never mixes two profiles.
+ */
+export async function readProfileSnapshot(profileName: string): Promise<ProfileSnapshot> {
+  for (let attempt = 0; ; attempt++) {
+    const before = (await readState()).activeProfile;
+    const { text, isActive } = await loadProfileSettings(profileName);
+    parseSettings(text, `Settings of "${profileName}"`);
+    const meta = await readProfileMeta(profileName);
+    const after = (await readState()).activeProfile;
+    if (before !== after && attempt < 3) continue;
+
+    const managedSources: Record<string, string> = {};
+    for (const name of managedPathsOf(meta)) {
+      const source = isActive ? getClaudeManagedPath(name) : getProfileManagedPath(profileName, name);
+      if (source) managedSources[name] = source;
+    }
+    return {
+      name: profileName,
+      settingsText: text,
+      isActive,
+      type: meta?.type === 'full' ? 'full' : 'settings',
+      managedSources,
+    };
+  }
+}
+
+export { profileExists };

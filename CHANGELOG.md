@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Parallel profiles: `--run <name> [-- claude args]` starts Claude Code under a profile in its own `CLAUDE_CONFIG_DIR` (`~/.cc-switch/parallel/<name>`), without changing the active profile. Each directory has its own settings, claude.ai login, sessions and projects, so profiles (Bedrock, Enterprise, personal, Z.ai, OpenRouter, ...) can run side by side.
+- `--shell-env <name>` (`--shell posix|fish|powershell`), `--sync [name]` (`--force`), `--list-isolated` (`--json`) and `--clean <name>` (`--purge`).
+- `CC_SWITCH_CLAUDE_BIN` selects the Claude Code executable for `--run`.
+
+### Fixed
+- cc-switch refuses to treat an isolated directory as the main config when `CLAUDE_CONFIG_DIR` points at one without the outer location, instead of overwriting a saved profile.
+
 ## 4.0.0
 
 **Breaking:** requires Node.js 22.12 or newer (Node 20 is end-of-life). `--list` prints a table; use `--list --json` in scripts.

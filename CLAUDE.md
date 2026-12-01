@@ -31,6 +31,8 @@ A TypeScript CLI that swaps Claude Code configuration profiles. Settings-only pr
 - **profiles.ts**: all profile operations (list, switch, create, delete, rename, edit key/models, refresh, connection details). The only module that orchestrates file changes.
 - **settings.ts**: pure functions over a settings.json object (`applyProvider`, `clearProvider`, `replaceCredential`, `replaceModels`, `summarizeSettings`, `maskSecret`) and the env ownership lists.
 - **providers/**: `types.ts` (Provider, ProviderEndpoint, ModelSet, ...), `catalog.ts` (the data), `index.ts` (lookup, `resolveSelection`, `detectProvider`, and the built-in `custom` provider).
+- **parallel.ts**: parallel profiles. Materializes a profile into its isolated `CLAUDE_CONFIG_DIR` (`syncIsolated`), launches `claude` there (`launchClaude`), shell env output, list and clean. Never writes `~/.claude`, `state.json` or the profile store.
+- **keychain.ts**: name of Claude Code's per-directory macOS Keychain login (`Claude Code-credentials-<sha256(dir)[:8]>`), and its removal for `--clean --purge`.
 - **connection-test.ts**: one-request probe of a profile's endpoint (`--test`, `--verify`), plus `validateBaseUrl`.
 - **api-key.ts**: API key input sources (`--api-key-env`, `--api-key-stdin`, `CC_SWITCH_API_KEY`, `--api-key`).
 - **paths.ts**: all filesystem locations, resolved lazily (honors `CLAUDE_CONFIG_DIR` and `CC_SWITCH_HOME`); managed path definitions.
@@ -47,6 +49,15 @@ Order of operations must be preserved (`switchProfile` in profiles.ts):
 4. **State update last**: `state.json` changes only after every file operation succeeded. If step 3 fails, the outgoing profile's live settings and managed paths are restored; otherwise the next mirror would overwrite the outgoing profile's saved copy with the target's. A test with fault injection (`test/switch-failure.test.ts`) guards this.
 
 `createProfile` follows the same discipline: it refuses the active profile's name (even the implicit `default` that has no directory yet), mirrors the outgoing profile first (always), removes managed paths the new profile does not manage exactly like a switch would, and rolls back the new profile directory, live settings and managed paths if anything fails. `--show`/`--test`/`--set-key` accept the active profile even before it has a stored copy.
+
+### Parallel profiles (`src/parallel.ts`)
+
+- Isolated dir: `$CC_SWITCH_HOME/parallel/<name>`, always an absolute path (Claude Code keys the macOS Keychain entry to the exact string). Dirs `0700`, written files `0600`.
+- Source of truth is `readProfileSnapshot` (profiles.ts): stored copies, or the live files for the globally active profile; retried if a global switch happens mid-read. It writes nothing.
+- `.cc-switch.json` in the isolated dir records hashes of what cc-switch wrote. A file changed inside the session is never silently replaced: settings are merged with `overlayProviderSettings` (provider/credential/login keys from the profile, the rest from the session); managed copies are kept with a warning. `--force` overrides.
+- Unmanaged paths are links (junctions for directories on Windows) to the main config. Cleanup unlinks, never follows. Only `--clean --purge` deletes Claude Code's data (sessions, projects, history, login).
+- `--run` and `--shell-env` export `CC_SWITCH_OUTER_CLAUDE_CONFIG_DIR`; `getClaudeDir()` uses it when `CLAUDE_CONFIG_DIR` points into the parallel root, and throws if it is missing, so global commands never operate on an isolated copy.
+- A per-directory lock (`.cc-switch.lock`) serializes syncs of the same profile; different profiles never share state.
 
 ### Provider catalog rules (`src/providers/catalog.ts`)
 
