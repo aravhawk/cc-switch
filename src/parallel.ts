@@ -20,7 +20,6 @@ import {
   chmod,
   lstat,
   mkdir,
-  open,
   readdir,
   readFile,
   readlink,
@@ -34,6 +33,7 @@ import { constants as osConstants } from 'node:os';
 import { join, resolve } from 'node:path';
 import { atomicWrite, isNotFound, PRIVATE_DIR_MODE, readTextIfExists } from './fs-utils.js';
 import { deleteKeychainLogin, type KeychainRemoval } from './keychain.js';
+import { withFileLock } from './lock.js';
 import {
   AVAILABLE_MANAGED_PATHS,
   getClaudeDir,
@@ -42,7 +42,7 @@ import {
   getParallelRoot,
   OUTER_CONFIG_DIR_ENV,
 } from './paths.js';
-import { findShellEnvConflicts, profileExists, readProfileSnapshot, replacePath } from './profiles.js';
+import { findShellEnvConflicts, profileExists, replacePath, withProfileSnapshot, type ProfileSnapshot } from './profiles.js';
 import { overlayProviderSettings, parseSettings, serializeSettings } from './settings.js';
 import { readState } from './state.js';
 import { assertValidProfileName, validateProfileName } from './validation.js';
@@ -64,6 +64,12 @@ interface Marker {
   syncedAt: string;
   /** SHA-256 of settings.json as cc-switch last wrote it */
   settingsHash: string;
+  /**
+   * settings.json still carries changes made inside the session (it was merged, not copied). While true,
+   * syncs keep merging even if the file has not changed since: replacing it would drop those changes.
+   * Cleared only by a plain copy (--force, or a session file that was never changed).
+   */
+  sessionOverrides: boolean;
   /** Managed path name -> fingerprint of the copy cc-switch last wrote */
   managed: Record<string, string>;
   /** Paths linked to the main config */
@@ -144,6 +150,8 @@ async function readMarker(dir: string): Promise<Marker | undefined> {
       profile: typeof parsed.profile === 'string' ? parsed.profile : '',
       syncedAt: typeof parsed.syncedAt === 'string' ? parsed.syncedAt : '',
       settingsHash: typeof parsed.settingsHash === 'string' ? parsed.settingsHash : '',
+      // Unknown (older bookkeeping): assume the session changed something, which only ever keeps data.
+      sessionOverrides: typeof parsed.sessionOverrides === 'boolean' ? parsed.sessionOverrides : true,
       managed: parsed.managed && typeof parsed.managed === 'object' ? { ...parsed.managed } as Record<string, string> : {},
       shared: Array.isArray(parsed.shared) ? parsed.shared.filter((s): s is string => typeof s === 'string') : [],
     };
@@ -178,69 +186,30 @@ async function ensureIsolatedDir(dir: string): Promise<void> {
   }
 }
 
-const sleep = (ms: number) => new Promise(resolveSleep => setTimeout(resolveSleep, ms));
-
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return errorCode(error) === 'EPERM';
-  }
-}
-
-async function isStaleLock(lockPath: string): Promise<boolean> {
-  let info;
-  try {
-    info = await stat(lockPath);
-  } catch (error) {
-    if (isNotFound(error)) return false;
-    throw error;
-  }
-  const age = Date.now() - info.mtimeMs;
-  if (age > LOCK_STALE_MS) return true;
-  const text = await readTextIfExists(lockPath);
-  try {
-    const { pid } = JSON.parse(text ?? '') as { pid?: unknown };
-    return typeof pid === 'number' && !isProcessAlive(pid);
-  } catch {
-    // Half-written lock: give its writer a moment.
-    return age > 5_000;
-  }
-}
-
 /**
- * Serialize updates of one isolated directory (two runs of the same profile starting together).
- * Different profiles never share a lock, so they never wait for each other.
+ * Serialize updates of one isolated directory (two runs of the same profile starting together, or a
+ * sync racing a clean). Different profiles never share this lock.
  */
 async function withDirLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   const lockPath = join(dir, LOCK_FILE);
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      const handle = await open(lockPath, 'wx', 0o600);
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-      } finally {
-        await handle.close();
-      }
-      break;
-    } catch (error) {
-      if (errorCode(error) !== 'EEXIST') throw describeFsError(error, dir);
-      if (await isStaleLock(lockPath)) {
-        await rm(lockPath, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new Error(`Another cc-switch process is updating ${dir}. If none is running, delete ${lockPath}.`);
-      }
-      await sleep(25 + Math.floor(Math.random() * 50));
-    }
-  }
+  let acquired = false;
   try {
-    return await fn();
-  } finally {
-    await rm(lockPath, { force: true }).catch(() => undefined);
+    return await withFileLock(
+      lockPath,
+      {
+        timeoutMs: LOCK_TIMEOUT_MS,
+        staleMs: LOCK_STALE_MS,
+        busyMessage: `Another cc-switch process is updating ${dir}. If none is running, delete ${lockPath}.`,
+      },
+      () => {
+        acquired = true;
+        return fn();
+      }
+    );
+  } catch (error) {
+    // Errors from fn are already described; only translate failures to create the lock itself.
+    if (!acquired && errorCode(error) !== undefined) throw describeFsError(error, dir);
+    throw error;
   }
 }
 
@@ -256,20 +225,24 @@ async function syncSettings(
   profileText: string,
   marker: Marker | undefined,
   force: boolean
-): Promise<{ outcome: SettingsSyncOutcome; hash: string; warning?: string }> {
+): Promise<{ outcome: SettingsSyncOutcome; hash: string; sessionOverrides: boolean; warning?: string }> {
   const path = join(dir, 'settings.json');
   const current = await readTextIfExists(path);
+  const copy = { hash: sha256(profileText), sessionOverrides: false };
 
   if (current === undefined) {
     await atomicWrite(path, profileText);
-    return { outcome: 'created', hash: sha256(profileText) };
+    return { outcome: 'created', ...copy };
   }
 
-  const untouched = marker !== undefined && sha256(current) === marker.settingsHash;
-  if (force || untouched) {
-    if (current === profileText) return { outcome: 'unchanged', hash: sha256(current) };
+  // A plain copy of the profile that nobody changed since cc-switch wrote it can simply be replaced.
+  // A file cc-switch merged still holds the session's changes even when it is byte-for-byte what was
+  // written last time, so it is merged again rather than replaced.
+  const untouchedCopy = marker !== undefined && !marker.sessionOverrides && sha256(current) === marker.settingsHash;
+  if (force || untouchedCopy) {
+    if (current === profileText) return { outcome: 'unchanged', ...copy };
     await atomicWrite(path, profileText);
-    return { outcome: 'updated', hash: sha256(profileText) };
+    return { outcome: 'updated', ...copy };
   }
 
   // Changed inside the session (permission rules, /model, ...) or never written by cc-switch: keep
@@ -281,13 +254,15 @@ async function syncSettings(
     await atomicWrite(path, profileText);
     return {
       outcome: 'replaced-invalid',
-      hash: sha256(profileText),
+      ...copy,
       warning: 'The isolated settings.json was not valid JSON; it was replaced with the profile\'s settings.',
     };
   }
-  if (merged === current) return { outcome: 'unchanged', hash: sha256(current) };
+  // Compared after normalizing, so a profile file formatted differently does not count as a change.
+  const sessionOverrides = merged !== serializeSettings(parseSettings(profileText));
+  if (merged === current) return { outcome: 'unchanged', hash: sha256(current), sessionOverrides };
   await atomicWrite(path, merged);
-  return { outcome: 'merged', hash: sha256(merged) };
+  return { outcome: 'merged', hash: sha256(merged), sessionOverrides };
 }
 
 /**
@@ -296,9 +271,14 @@ async function syncSettings(
  */
 export async function syncIsolated(profileName: string, options: SyncOptions = {}): Promise<SyncResult> {
   assertValidProfileName(profileName);
-  const snapshot = await readProfileSnapshot(profileName);
+  // The whole sync runs inside the snapshot: for the globally active profile the managed copies are read
+  // from the live config, which a global switch must not replace half-way through.
+  return withProfileSnapshot(profileName, snapshot => syncFromSnapshot(snapshot, Boolean(options.force)));
+}
+
+async function syncFromSnapshot(snapshot: ProfileSnapshot, force: boolean): Promise<SyncResult> {
+  const profileName = snapshot.name;
   const dir = getParallelDir(profileName);
-  const force = Boolean(options.force);
   await ensureIsolatedDir(dir);
 
   return withDirLock(dir, async () => {
@@ -309,6 +289,7 @@ export async function syncIsolated(profileName: string, options: SyncOptions = {
       profile: profileName,
       syncedAt: new Date().toISOString(),
       settingsHash: '',
+      sessionOverrides: false,
       managed: {},
       shared: [],
     };
@@ -317,6 +298,7 @@ export async function syncIsolated(profileName: string, options: SyncOptions = {
       const settings = await syncSettings(dir, snapshot.settingsText, marker, force);
       result.settings = settings.outcome;
       nextMarker.settingsHash = settings.hash;
+      nextMarker.sessionOverrides = settings.sessionOverrides;
       if (settings.warning) result.warnings.push(settings.warning);
 
       for (const entry of AVAILABLE_MANAGED_PATHS) {
@@ -352,8 +334,11 @@ export async function syncIsolated(profileName: string, options: SyncOptions = {
 
         // Not managed by the profile: share the main config's copy so CLAUDE.md, skills, agents and
         // plugins work as usual.
-        const sharedTarget = getClaudeManagedPath(entry.name);
-        if (!sharedTarget) continue;
+        const mainPath = getClaudeManagedPath(entry.name);
+        if (!mainPath) continue;
+        // A relative CLAUDE_CONFIG_DIR would make a relative link, resolved against the isolated
+        // directory instead of the current one. Link (and compare) the absolute location.
+        const sharedTarget = resolve(mainPath);
         const targetInfo = await stat(sharedTarget).catch(error => {
           if (isNotFound(error)) return undefined;
           throw error;
@@ -394,6 +379,7 @@ export async function syncIsolated(profileName: string, options: SyncOptions = {
       await writeMarker(dir, {
         ...nextMarker,
         settingsHash: nextMarker.settingsHash || marker?.settingsHash || '',
+        sessionOverrides: nextMarker.settingsHash ? nextMarker.sessionOverrides : (marker?.sessionOverrides ?? true),
         managed: { ...marker?.managed, ...nextMarker.managed },
         shared: [...new Set([...(marker?.shared ?? []), ...nextMarker.shared])],
       }).catch(() => undefined);

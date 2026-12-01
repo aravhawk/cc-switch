@@ -50,6 +50,12 @@ export function getStateFilePath(): string {
   return join(getCcSwitchDir(), 'state.json');
 }
 
+/** Held while the live config and state.json change together (switch, create, rename) and while a
+ * profile snapshot is read, so a snapshot never sees a half-finished switch. */
+export function getSwitchLockPath(): string {
+  return join(getCcSwitchDir(), 'switch.lock');
+}
+
 /** Root of the isolated Claude config directories used to run profiles in parallel. */
 export function getParallelRoot(): string {
   return resolve(getCcSwitchDir(), 'parallel');

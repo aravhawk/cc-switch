@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, readdir, readlink, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSandbox, type Sandbox } from './helpers.js';
 
@@ -121,6 +121,30 @@ describe('materializing an isolated directory', () => {
     expect(await readFile(join(dir, 'skills', 'b.md'), 'utf-8')).toBe('new');
   });
 
+  it('links to the main config by absolute path when CLAUDE_CONFIG_DIR is relative', async () => {
+    await threeProfiles();
+    await mkdir(join(sandbox.claudeDir, 'skills'), { recursive: true });
+    await writeFile(join(sandbox.claudeDir, 'skills', 'a.md'), 'shared skill');
+    await writeFile(join(sandbox.claudeDir, 'CLAUDE.md'), 'global instructions');
+    process.env.CLAUDE_CONFIG_DIR = relative(process.cwd(), sandbox.claudeDir);
+
+    const first = await syncIsolated('glm');
+    expect(first.linked).toContain('skills');
+    const dir = getParallelDir('glm');
+    // Junctions (Windows) are always absolute; symbolic links must be made absolute by cc-switch.
+    expect(await readFile(join(dir, 'skills', 'a.md'), 'utf-8')).toBe('shared skill');
+    if (first.warnings.length === 0) {
+      expect(await readFile(join(dir, 'CLAUDE.md'), 'utf-8')).toBe('global instructions');
+    }
+    if (process.platform !== 'win32') {
+      expect(await readlink(join(dir, 'CLAUDE.md'))).toBe(join(sandbox.claudeDir, 'CLAUDE.md'));
+      expect(await readlink(join(dir, 'skills'))).toBe(join(sandbox.claudeDir, 'skills'));
+      // Links are recognized as current on the next sync instead of being recreated.
+      expect((await syncIsolated('glm')).linked).toEqual([]);
+    }
+    expect(await readFile(join(dir, 'skills', 'a.md'), 'utf-8')).toBe('shared skill');
+  });
+
   it('uses the live settings for the globally active profile, including the implicit default', async () => {
     await sandbox.writeSettings({ env: { LIVE_ONLY: 'yes' } });
     const result = await syncIsolated('default');
@@ -211,6 +235,61 @@ describe('re-syncing an existing isolated directory', () => {
     // --force replaces the copy entirely.
     expect((await syncIsolated('glm', { force: true })).settings).toBe('updated');
     expect((await isolatedSettings('glm')).permissions.allow).toEqual(['Bash(ls)']);
+  });
+
+  it('keeps session changes across repeated syncs until forced', async () => {
+    await threeProfiles();
+    await syncIsolated('glm');
+    const path = join(getParallelDir('glm'), 'settings.json');
+    const inSession = await isolatedSettings('glm');
+    inSession.permissions.allow.push('Bash(npm test)');
+    inSession.hooks = { Stop: [{ hooks: [{ type: 'command', command: 'echo done' }] }] };
+    await writeFile(path, JSON.stringify(inSession));
+
+    expect((await syncIsolated('glm')).settings).toBe('merged');
+    // The merged file is now exactly what cc-switch last wrote; it must still not be replaced.
+    for (let i = 0; i < 3; i++) {
+      expect((await syncIsolated('glm')).settings).toBe('unchanged');
+      const current = await isolatedSettings('glm');
+      expect(current.permissions.allow).toEqual(['Bash(ls)', 'Bash(npm test)']);
+      expect(current.hooks.Stop[0].hooks[0].command).toBe('echo done');
+    }
+    expect((await inspectIsolated('glm'))?.settingsChanged).toBe(false);
+
+    // Profile updates still arrive, merged over the session's changes.
+    await setProfileApiKey('glm', 'GLM-ROTATED-0123456789');
+    expect((await syncIsolated('glm')).settings).toBe('merged');
+    await setProfileApiKey('glm', 'GLM-ROTATED-AGAIN-0123456789');
+    expect((await syncIsolated('glm')).settings).toBe('merged');
+    const merged = await isolatedSettings('glm');
+    expect(merged.env.ANTHROPIC_AUTH_TOKEN).toBe('GLM-ROTATED-AGAIN-0123456789');
+    expect(merged.permissions.allow).toEqual(['Bash(ls)', 'Bash(npm test)']);
+    expect(merged.hooks).toBeDefined();
+
+    // --force replaces everything, and from then on the copy is plain again.
+    expect((await syncIsolated('glm', { force: true })).settings).toBe('updated');
+    expect((await isolatedSettings('glm')).permissions.allow).toEqual(['Bash(ls)']);
+    expect((await isolatedSettings('glm')).hooks).toBeUndefined();
+    await setProfileApiKey('glm', 'GLM-ROTATED-THIRD-0123456789');
+    expect((await syncIsolated('glm')).settings).toBe('updated');
+    expect(await readFile(path, 'utf-8')).toBe(await readFile(join(sandbox.homeDir, 'profiles', 'glm', 'settings.json'), 'utf-8'));
+  });
+
+  it('keeps session changes when the bookkeeping predates override tracking', async () => {
+    await threeProfiles();
+    await syncIsolated('glm');
+    const path = join(getParallelDir('glm'), 'settings.json');
+    const inSession = await isolatedSettings('glm');
+    inSession.permissions.allow.push('Bash(npm test)');
+    await writeFile(path, JSON.stringify(inSession));
+    await syncIsolated('glm');
+
+    const markerPath = join(getParallelDir('glm'), MARKER_FILE);
+    const { sessionOverrides: _dropped, ...older } = JSON.parse(await readFile(markerPath, 'utf-8'));
+    await writeFile(markerPath, JSON.stringify(older));
+
+    await syncIsolated('glm');
+    expect((await isolatedSettings('glm')).permissions.allow).toEqual(['Bash(ls)', 'Bash(npm test)']);
   });
 
   it('replaces an isolated settings.json that is not valid JSON', async () => {

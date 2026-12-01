@@ -9,6 +9,10 @@
 
 ### Fixed
 - cc-switch refuses to treat an isolated directory as the main config when `CLAUDE_CONFIG_DIR` points at one without the outer location, instead of overwriting a saved profile.
+- A parallel sync that overlapped a global switch could copy the incoming profile's settings, key and managed paths into the outgoing profile's isolated directory. Switches, creates, renames, deletes, profile edits and syncs now share a lock (`~/.cc-switch/switch.lock`), so a sync always sees a finished switch.
+- Editing the active profile (`--set-key`, models, `--refresh`) while a switch was in progress could write into the next profile's live settings.
+- Settings changed inside a parallel session (permission rules, hooks, ...) were kept by the first `--sync` but dropped by the next one. They now survive every sync until `--sync --force`.
+- With a relative `CLAUDE_CONFIG_DIR`, shared links (CLAUDE.md, skills, ...) in an isolated directory pointed nowhere; they now use the absolute path.
 
 ## 4.0.0
 
