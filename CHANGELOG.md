@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.0
+
 ### Added
 - Parallel profiles: `--run <name> [-- claude args]` starts Claude Code under a profile in its own `CLAUDE_CONFIG_DIR` (`~/.cc-switch/parallel/<name>`), without changing the active profile. Each directory has its own settings, claude.ai login, sessions and projects, so profiles (Bedrock, Enterprise, personal, Z.ai, OpenRouter, ...) can run side by side.
 - `--shell-env <name>` (`--shell posix|fish|powershell`), `--sync [name]` (`--force`), `--list-isolated` (`--json`) and `--clean <name>` (`--purge`).

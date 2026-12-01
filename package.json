@@ -1,6 +1,6 @@
 {
   "name": "@aravhawk/cc-switch",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "Profile manager for Claude Code: switch between Anthropic, open-model providers, gateways and local models",
   "type": "module",
   "bin": {
