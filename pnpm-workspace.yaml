@@ -1,2 +1,6 @@
 allowBuilds:
   esbuild: true
+
+overrides:
+  # GHSA-p4f5-76q4-ffq7 / CVE-2026-140097: vite >=8.3.0 <=8.3.6 (transitive via vitest)
+  vite: ^8.4.0
