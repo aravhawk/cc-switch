@@ -17,8 +17,32 @@ import {
   switchProfile,
 } from './profiles.js';
 import { DEFAULT_MANAGED_PATHS, VALID_MANAGED_PATH_NAMES } from './paths.js';
+import {
+  cleanIsolated,
+  detectShell,
+  inspectIsolated,
+  isolatedEnvVars,
+  launchClaude,
+  launchWarnings,
+  listIsolated,
+  SHELL_KINDS,
+  syncAllIsolated,
+  syncIsolated,
+  formatShellEnv,
+  type CleanResult,
+  type ShellKind,
+  type SyncResult,
+} from './parallel.js';
 import { PROVIDERS, findProvider, providerNeedsKey } from './providers/index.js';
-import { formatCurrentLine, isInteractiveTerminal, pc, printProfileDetails, printProfileList, printProviders } from './ui.js';
+import {
+  formatCurrentLine,
+  isInteractiveTerminal,
+  pc,
+  printIsolatedList,
+  printProfileDetails,
+  printProfileList,
+  printProviders,
+} from './ui.js';
 import type { CreateResult, SwitchResult } from './profiles.js';
 import type { ModelOverrides } from './types.js';
 
@@ -50,9 +74,19 @@ interface CliOptions extends ApiKeyFlags {
   include?: string;
   verify?: boolean;
   json?: boolean;
+  run?: string;
+  shellEnv?: string;
+  shell?: ShellKind;
+  sync?: string | true;
+  force?: boolean;
+  listIsolated?: boolean;
+  clean?: string;
+  purge?: boolean;
 }
 
-type Action = 'switch' | 'create' | 'delete' | 'rename' | 'current' | 'list' | 'show' | 'test' | 'set-key' | 'refresh' | 'providers';
+type Action =
+  | 'switch' | 'create' | 'delete' | 'rename' | 'current' | 'list' | 'show' | 'test' | 'set-key' | 'refresh' | 'providers'
+  | 'run' | 'shell-env' | 'sync' | 'list-isolated' | 'clean';
 
 class UsageError extends Error {}
 
@@ -95,7 +129,15 @@ export function buildProgram(): Command {
     .option('--full', 'Create a full profile (settings plus instructions, agents, skills, ...)')
     .option('--include <paths>', `Comma-separated paths for a full profile (default: ${DEFAULT_MANAGED_PATHS.join(',')})`)
     .option('--verify', 'After --create, send a test request to the new endpoint')
-    .option('--json', 'Machine-readable output for --list, --current, --show, --test and --providers');
+    .option('--json', 'Machine-readable output for --list, --current, --show, --test, --providers and --list-isolated')
+    .option('--run <name>', 'Start Claude Code under a profile in its own config directory, without switching (claude arguments go after --)')
+    .option('--shell-env <name>', 'Print shell commands that point "claude" at a profile\'s own config directory')
+    .addOption(new Option('--shell <kind>', 'Shell syntax for --shell-env (default: detected)').choices([...SHELL_KINDS]))
+    .option('--sync [name]', 'Create or refresh the isolated config directory of a profile (default: all of them)')
+    .option('--force', 'With --sync, replace files that were changed inside the isolated directory')
+    .option('--list-isolated', 'List isolated config directories used by --run')
+    .option('--clean <name>', 'Remove the settings and links cc-switch put in a profile\'s isolated directory (keeps sessions and login)')
+    .option('--purge', 'With --clean, delete the whole isolated directory, including its session history and login');
 
   program.addHelpText(
     'after',
@@ -110,11 +152,19 @@ Examples:
   cc-switch --providers                        list provider templates
   cc-switch --test                             check that the active profile works
 
+Parallel profiles (each runs in its own CLAUDE_CONFIG_DIR; the active profile is not changed):
+  cc-switch --run bedrock                      start Claude Code with profile "bedrock"
+  cc-switch --run work -- --resume             pass arguments to claude after --
+  eval "$(cc-switch --shell-env glm)"          make "claude" in this shell use profile "glm"
+  cc-switch --list-isolated                    list isolated directories
+  cc-switch --clean work                       remove cc-switch's files there, keep sessions and login
+
 Environment:
-  CLAUDE_CONFIG_DIR   Claude Code config directory (default: ~/.claude)
-  CC_SWITCH_HOME      cc-switch data directory (default: ~/.cc-switch)
-  CC_SWITCH_API_KEY   API key used when no key option is given
-  NO_COLOR            disable colored output`
+  CLAUDE_CONFIG_DIR     Claude Code config directory (default: ~/.claude)
+  CC_SWITCH_HOME        cc-switch data directory (default: ~/.cc-switch)
+  CC_SWITCH_API_KEY     API key used when no key option is given
+  CC_SWITCH_CLAUDE_BIN  Claude Code executable for --run (default: claude)
+  NO_COLOR              disable colored output`
   );
 
   // Let runCommandLine decide the exit code instead of commander calling process.exit itself.
@@ -175,6 +225,11 @@ function detectActions(opts: CliOptions): Action[] {
   if (opts.setKey) actions.push('set-key');
   if (opts.refresh) actions.push('refresh');
   if (opts.providers) actions.push('providers');
+  if (opts.run) actions.push('run');
+  if (opts.shellEnv) actions.push('shell-env');
+  if (opts.sync !== undefined) actions.push('sync');
+  if (opts.listIsolated) actions.push('list-isolated');
+  if (opts.clean) actions.push('clean');
   return actions;
 }
 
@@ -205,9 +260,12 @@ function assertModifiersAllowed(opts: CliOptions, action: Action | undefined): v
   if (action === 'create' && keyFlagUsed && !opts.template) {
     throw new UsageError('API key options can only be used with --template.');
   }
-  if (opts.json && !['current', 'list', 'show', 'test', 'providers'].includes(action ?? '')) {
-    throw new UsageError('--json can only be used with --current, --list, --show, --test or --providers.');
+  if (opts.json && !['current', 'list', 'show', 'test', 'providers', 'list-isolated'].includes(action ?? '')) {
+    throw new UsageError('--json can only be used with --current, --list, --show, --test, --providers or --list-isolated.');
   }
+  if (opts.shell && action !== 'shell-env') throw new UsageError('--shell can only be used with --shell-env.');
+  if (opts.force && action !== 'sync') throw new UsageError('--force can only be used with --sync.');
+  if (opts.purge && action !== 'clean') throw new UsageError('--purge can only be used with --clean.');
   if (opts.include && !opts.full) throw new UsageError('--include can only be used with --full.');
 }
 
@@ -254,6 +312,33 @@ export function printCreateResult(result: CreateResult): void {
   }
 }
 
+function printSyncResult(result: SyncResult, verbose: boolean): void {
+  if (verbose) {
+    const parts = [`settings ${result.settings}`];
+    if (result.copied.length > 0) parts.push(`copied ${result.copied.join(', ')}`);
+    if (result.linked.length > 0) parts.push(`linked ${result.linked.join(', ')}`);
+    console.log(`Synced "${result.name}" (${parts.join('; ')})`);
+    console.log(pc.dim(`  ${result.dir}`));
+  }
+  printWarnings(result.warnings);
+}
+
+function printCleanResult(result: CleanResult): void {
+  if (result.purged) {
+    console.log(`Deleted the isolated directory of "${result.name}", including its sessions and login`);
+    if (result.keychain === 'removed') console.log(pc.dim('  Removed its Claude Code login from the macOS Keychain'));
+    if (result.keychain === 'failed') printWarnings(['Could not remove its Claude Code login from the macOS Keychain.']);
+    return;
+  }
+  console.log(`Cleaned the isolated directory of "${result.name}"${result.removed.length > 0 ? ` (removed ${result.removed.join(', ')})` : ''}`);
+  if (result.dirRemoved) {
+    console.log(pc.dim('  Nothing else was left, so the directory was removed'));
+  } else {
+    console.log(pc.dim(`  Kept ${result.kept.join(', ')} in ${result.dir}`));
+    console.log(pc.dim(`  Use --clean ${result.name} --purge to delete it all, including session history and login`));
+  }
+}
+
 export async function printTestResult(profileName: string, json = false): Promise<boolean> {
   const connection = await getProfileConnection(profileName);
   const result = await testConnection(connection);
@@ -268,8 +353,66 @@ export async function printTestResult(profileName: string, json = false): Promis
   return good;
 }
 
-async function runAction(action: Action, opts: CliOptions, profileArg: string | undefined): Promise<void> {
+async function runAction(action: Action, opts: CliOptions, passthrough: string[]): Promise<void> {
   switch (action) {
+    case 'run': {
+      const name = opts.run!;
+      const result = await syncIsolated(name);
+      printSyncResult(result, false);
+      printWarnings(launchWarnings());
+      console.error(pc.dim(`Starting Claude Code with profile "${name}" (config: ${result.dir})`));
+      process.exitCode = await launchClaude(name, passthrough);
+      return;
+    }
+
+    case 'shell-env': {
+      const name = opts.shellEnv!;
+      const result = await syncIsolated(name);
+      // stdout carries only the commands, so it can be eval'ed; notes go to stderr.
+      for (const warning of result.warnings) console.error(pc.yellow(`Warning: ${warning}`));
+      console.log(formatShellEnv(isolatedEnvVars(name), opts.shell ?? detectShell()));
+      return;
+    }
+
+    case 'sync': {
+      if (typeof opts.sync === 'string') {
+        printSyncResult(await syncIsolated(opts.sync, { force: opts.force }), true);
+        return;
+      }
+      const { results, skipped } = await syncAllIsolated({ force: opts.force });
+      if (results.length === 0 && skipped.length === 0) {
+        console.log('No isolated directories yet. Create one with --sync <name> or --run <name>.');
+      }
+      for (const result of results) printSyncResult(result, true);
+      if (skipped.length > 0) {
+        printWarnings([`Skipped ${skipped.join(', ')}: the profile no longer exists. Remove with --clean <name> --purge.`]);
+      }
+      return;
+    }
+
+    case 'list-isolated': {
+      const entries = await listIsolated();
+      if (opts.json) {
+        console.log(JSON.stringify(entries.map(entry => ({
+          name: entry.name,
+          dir: entry.dir,
+          profileExists: entry.profileExists,
+          syncedAt: entry.syncedAt ?? null,
+          settingsChanged: entry.settingsChanged,
+          hasSessions: entry.hasSessions,
+          hasLoginFile: entry.hasLoginFile,
+        })), null, 2));
+      } else {
+        printIsolatedList(entries);
+      }
+      return;
+    }
+
+    case 'clean': {
+      printCleanResult(await cleanIsolated(opts.clean!, { purge: opts.purge }));
+      return;
+    }
+
     case 'switch': {
       printSwitchResult(await switchProfile(opts.switch!));
       return;
@@ -315,6 +458,9 @@ async function runAction(action: Action, opts: CliOptions, profileArg: string | 
     case 'delete': {
       await deleteProfile(opts.delete!);
       console.log(`Deleted profile "${opts.delete}"`);
+      if (await inspectIsolated(opts.delete!)) {
+        console.log(pc.dim(`  Its isolated directory was kept. Remove it with: cc-switch --clean ${opts.delete} --purge`));
+      }
       return;
     }
 
@@ -439,6 +585,11 @@ async function runAction(action: Action, opts: CliOptions, profileArg: string | 
 export async function runCommandLine(argv: string[]): Promise<boolean> {
   if (argv.length === 0) return false;
 
+  // Everything after the first "--" belongs to Claude Code (--run), never to cc-switch.
+  const separator = argv.indexOf('--');
+  const passthrough = separator === -1 ? [] : argv.slice(separator + 1);
+  if (separator !== -1) argv = argv.slice(0, separator);
+
   const program = buildProgram();
 
   if (argv.length === 1 && argv[0] === 'help') {
@@ -467,6 +618,10 @@ export async function runCommandLine(argv: string[]): Promise<boolean> {
   try {
     const actions = detectActions(opts);
     if (actions.length > 1) throw new UsageError('Please provide only one action flag at a time.');
+    if (actions[0] === 'run' && program.args.length > 0) {
+      throw new UsageError(`Put arguments for Claude Code after "--", for example: cc-switch --run ${opts.run} -- ${program.args.join(' ')}`);
+    }
+    if (separator !== -1 && actions[0] !== 'run') throw new UsageError('Arguments after "--" are only used with --run.');
     if (profileArg && actions.length > 0) throw new UsageError('Do not combine a profile name with action flags.');
     if (program.args.length > 1) throw new UsageError(`Unexpected extra arguments: ${program.args.slice(1).join(' ')}`);
 
@@ -482,7 +637,7 @@ export async function runCommandLine(argv: string[]): Promise<boolean> {
       return true;
     }
 
-    await runAction(action, opts, profileArg);
+    await runAction(action, opts, passthrough);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`Error: ${message}`);

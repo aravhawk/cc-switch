@@ -1,10 +1,11 @@
 # cc-switch
 
-Switch [Claude Code](https://code.claude.com) between providers with one command. Keep a profile for your Claude subscription, one for Kimi, one for a local Ollama model, one for work on Bedrock, and move between them without editing `settings.json` by hand.
+Switch [Claude Code](https://code.claude.com) between providers with one command. Keep a profile for your Claude subscription, one for Kimi, one for a local Ollama model, one for work on Bedrock, and move between them without editing `settings.json` by hand. Or run several of them at the same time, each in its own terminal.
 
 ```bash
 cc-switch --create kimi --template kimi    # new profile from a provider template
 cc-switch work                             # switch back to "work"
+cc-switch --run kimi                       # start Claude Code with "kimi" without switching
 ```
 
 Supports 40+ providers: Anthropic, open-model labs (Z.ai GLM, Kimi, DeepSeek, MiniMax, Qwen, ...), gateways (OpenRouter, LiteLLM, ...), local servers (Ollama, LM Studio, vLLM, ...) and cloud platforms (Bedrock, Google Cloud, Foundry).
@@ -130,8 +131,13 @@ Creating a profile makes it active and saves the profile you were on, so nothing
 | `--refresh <name>` | Re-apply the provider's latest recommended models |
 | `--rename <old> <new>`, `--delete <name>` | Rename / delete (the active profile cannot be deleted) |
 | `--providers` | List templates |
+| `--run <name> [-- args]` | Start Claude Code under a profile in its own config directory ([parallel profiles](#parallel-profiles)) |
+| `--shell-env <name>` | Print `export` lines that point `claude` at a profile's directory (`--shell posix\|fish\|powershell`) |
+| `--sync [name]` | Create or refresh isolated directories (`--force` replaces changes made in a session) |
+| `--list-isolated` | List isolated directories |
+| `--clean <name>` | Remove cc-switch's files from an isolated directory; `--purge` deletes all of it |
 
-`--create` options: `--template`, `--endpoint`, `--model`, `--opus-model`, `--sonnet-model`, `--haiku-model`, `--base-url`, `--auth-style token|api-key` (custom only), `--env NAME=VALUE` (repeatable, for cloud region/project), `--full`, `--include`, `--verify` (test right after creating). `--json` works on `--list`, `--current`, `--show`, `--test` and `--providers`. See `cc-switch --help`.
+`--create` options: `--template`, `--endpoint`, `--model`, `--opus-model`, `--sonnet-model`, `--haiku-model`, `--base-url`, `--auth-style token|api-key` (custom only), `--env NAME=VALUE` (repeatable, for cloud region/project), `--full`, `--include`, `--verify` (test right after creating). `--json` works on `--list`, `--current`, `--show`, `--test`, `--providers` and `--list-isolated`. See `cc-switch --help`.
 
 Profile names: letters, numbers, `-` and `_`, up to 64 characters; `help` and `version` are reserved.
 
@@ -160,6 +166,37 @@ Choices: `CLAUDE.md`, `agents`, `skills`, `rules`, `commands`, `output-styles`, 
 
 When you switch, the outgoing profile's files are saved first. Files the next profile doesn't manage but the previous one did are removed from `~/.claude` (they stay in the old profile, and cc-switch tells you). Files no profile manages are never touched.
 
+## Parallel profiles
+
+`cc-switch <name>` changes the one active profile for every Claude Code window. To use several profiles at the same time, start each with `--run`. It runs Claude Code with [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) set to a directory of its own (`~/.cc-switch/parallel/<name>`), so each window has its own settings, login, session history and projects. The active profile, `~/.claude` and `state.json` are not touched.
+
+```bash
+# One-time setup
+cc-switch --create bedrock    --template bedrock    --env AWS_REGION=us-east-1
+cc-switch --create enterprise --template anthropic  # claude.ai login (Team / Enterprise)
+cc-switch --create personal   --template anthropic  # claude.ai login (Pro / Max)
+cc-switch --create glm        --template zai        --api-key-env ZAI_API_KEY
+cc-switch --create gw         --template custom     --base-url https://llm.example.com --model my-model --api-key-env GW_KEY
+cc-switch --create or         --template openrouter --api-key-env OPENROUTER_API_KEY
+
+# Then, each in its own terminal
+AWS_PROFILE=work cc-switch --run bedrock
+cc-switch --run enterprise                  # first time: /login with your company account
+cc-switch --run personal                    # first time: /login with your own account
+cc-switch --run glm
+cc-switch --run or -- --resume              # arguments after -- go to claude
+```
+
+- **Logins stay separate.** Claude Code keeps the claude.ai login per config directory (macOS: a Keychain entry keyed to the directory; Linux and Windows: `.credentials.json` inside it), so `enterprise` and `personal` stay signed in to different accounts. Log in once per profile with `/login`. (Claude Code's docs note that Console logins without an API key are stored outside the directory; use an API key profile for those.)
+- **Keys and endpoints** come from the profile. Its `settings.json` is copied (`0600`, directory `0700`) and refreshed before every `--run`, so `--set-key` or `--refresh` take effect the next time you start it. Settings changed inside the session (permission rules, hooks, `/model`) are kept on every later sync; the provider, endpoint, key and login settings always come from the profile. `--sync <name> --force` replaces the copy entirely. A sync never overlaps a global switch, so it always copies the profile you named.
+- **Your instructions, skills and agents are shared.** Paths the profile doesn't manage (`CLAUDE.md`, `skills`, `agents`, `commands`, `plugins`, ...) are linked to `~/.claude`. A [full profile](#full-profiles) gets its own copies of the paths it manages.
+- **Not shared:** Claude Code's `.claude.json` (onboarding, trusted folders, user-level MCP servers) is per directory, so the first run asks the first-run questions again.
+- **Your own `claude`.** `eval "$(cc-switch --shell-env glm)"` makes `claude` in that shell use the profile (`--shell fish` or `--shell powershell` for other shells). It prints only paths, never a key.
+- **cc-switch inside a parallel session** still manages your main config: `--run` records it in `CC_SWITCH_OUTER_CLAUDE_CONFIG_DIR`, and `CC_SWITCH_PROFILE` names the running profile (handy for status lines).
+- **Cleaning up.** `--clean <name>` removes the settings copy (with the key), links and unchanged copies, and keeps sessions, projects, history and login. `--clean <name> --purge` deletes the whole directory and, on macOS, its Keychain login. Deleting or renaming a profile leaves its directory; `--list-isolated` shows it as missing its profile.
+
+`--run` starts `claude` from your `PATH`; set `CC_SWITCH_CLAUDE_BIN` to use another executable.
+
 ## How it works
 
 ```
@@ -168,6 +205,7 @@ When you switch, the outgoing profile's files are saved first. Files the next pr
   profiles/<name>/
     settings.json             that profile's settings
     profile.json + files      full profiles only
+  parallel/<name>/            CLAUDE_CONFIG_DIR for --run (Claude Code's own data lives here too)
 ```
 
 Switching saves the live settings into the active profile, writes the target's settings, then updates `state.json`. Writes are atomic, symlinked `settings.json` files are updated in place, and a failed switch or create restores the previous profile. A hard kill (SIGKILL, power loss) mid-switch is not covered.

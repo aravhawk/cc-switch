@@ -19,9 +19,11 @@ import {
   getProfileMetaPath,
   getProfileSettings,
   getProfilesDir,
+  getSwitchLockPath,
   VALID_MANAGED_PATH_NAMES,
 } from './paths.js';
 import { atomicWrite, ensurePrivateDir, isNotFound, readTextIfExists } from './fs-utils.js';
+import { withFileLock } from './lock.js';
 import { readState, updateState } from './state.js';
 import { assertValidProfileName, validateProfileName } from './validation.js';
 import {
@@ -96,7 +98,7 @@ function tempSibling(path: string): string {
 type SyncResult = 'copied' | 'source-missing';
 
 /** Copy `source` over `dest` without ever leaving `dest` half-written. */
-async function replacePath(source: string, dest: string): Promise<SyncResult> {
+export async function replacePath(source: string, dest: string): Promise<SyncResult> {
   let sourceStat;
   try {
     sourceStat = await fsStat(source);
@@ -167,11 +169,40 @@ async function applyManagedTransition(targetProfile: string, plan: ManagedTransi
   }
 }
 
+// --- Switch lock ---
+
+const SWITCH_LOCK_TIMEOUT_MS = 60_000;
+// A switch copies managed paths (plugins can be large), so only a very old lock counts as abandoned
+// while its process still exists; a lock whose process is gone is taken over at once.
+const SWITCH_LOCK_STALE_MS = 10 * 60_000;
+
+/**
+ * Serialize everything that reads "which profile is active" and then relies on the live config
+ * matching it: switch, create, rename, delete, edits of the active profile, and profile snapshots
+ * for parallel sessions. A switch writes the target's live files before it updates state.json; without
+ * this lock a snapshot taken in between would label the target's settings as the outgoing profile's.
+ * Not re-entrant: public functions take it once and call only unlocked helpers inside.
+ */
+export function withSwitchLock<T>(fn: () => Promise<T>): Promise<T> {
+  const lockPath = getSwitchLockPath();
+  return withFileLock(
+    lockPath,
+    {
+      timeoutMs: SWITCH_LOCK_TIMEOUT_MS,
+      staleMs: SWITCH_LOCK_STALE_MS,
+      busyMessage: `Another cc-switch process is changing profiles. If none is running, delete ${lockPath}.`,
+    },
+    fn
+  );
+}
+
 // --- Helpers ---
 
 export async function checkClaudeSettings(): Promise<void> {
+  // Resolved outside the try: a misconfigured CLAUDE_CONFIG_DIR has its own, more precise error.
+  const settingsPath = getClaudeSettingsPath();
   try {
-    await access(getClaudeSettingsPath());
+    await access(settingsPath);
   } catch {
     throw new Error(MISSING_SETTINGS_MESSAGE);
   }
@@ -338,6 +369,10 @@ async function mirrorActiveProfile(profileName: string): Promise<void> {
 export async function switchProfile(targetProfile: string): Promise<SwitchResult> {
   assertValidProfileName(targetProfile);
   await checkClaudeSettings();
+  return withSwitchLock(() => switchProfileLocked(targetProfile));
+}
+
+async function switchProfileLocked(targetProfile: string): Promise<SwitchResult> {
 
   if (!(await profileExists(targetProfile))) {
     throw new Error(`Profile "${targetProfile}" does not exist`);
@@ -423,6 +458,11 @@ export async function createProfile(
   profileName: string,
   options: CreateProfileOptions = {}
 ): Promise<CreateResult> {
+  assertValidProfileName(profileName);
+  return withSwitchLock(() => createProfileLocked(profileName, options));
+}
+
+async function createProfileLocked(profileName: string, options: CreateProfileOptions): Promise<CreateResult> {
   await assertCanCreate(profileName);
   await checkClaudeSettings();
 
@@ -512,6 +552,11 @@ export async function createProfile(
 
 export async function deleteProfile(profileName: string): Promise<void> {
   await requireProfile(profileName);
+  await withSwitchLock(() => deleteProfileLocked(profileName));
+}
+
+async function deleteProfileLocked(profileName: string): Promise<void> {
+  await requireProfile(profileName);
 
   const state = await readState();
   if (profileName === state.activeProfile) {
@@ -530,7 +575,13 @@ export async function renameProfile(oldName: string, newName: string): Promise<v
   }
 
   if (oldName === newName) return;
+  await withSwitchLock(() => renameProfileLocked(oldName, newName));
+}
 
+async function renameProfileLocked(oldName: string, newName: string): Promise<void> {
+  if (!(await profileExists(oldName))) {
+    throw new Error(`Profile "${oldName}" does not exist`);
+  }
   if (await profileExists(newName)) {
     throw new Error(`Profile "${newName}" already exists`);
   }
@@ -574,31 +625,37 @@ async function saveProfileSettings(profileName: string, text: string, isActive: 
 }
 
 export async function setProfileApiKey(profileName: string, apiKey: string): Promise<{ variable: string }> {
-  const key = apiKey.trim();
-  if (!key) throw new Error('API key cannot be empty');
-  const { text, isActive } = await loadProfileSettings(profileName);
-  const settings = parseSettings(text, `Settings of "${profileName}"`);
-  const env = readEnv(settings);
-  if (!env.ANTHROPIC_BASE_URL) {
-    throw new Error(`Profile "${profileName}" does not use a custom provider endpoint, so there is no key to update`);
-  }
-  const { settings: updated, variable } = replaceCredential(settings, key);
-  await saveProfileSettings(profileName, serializeSettings(updated), isActive);
-  return { variable };
+  // The active profile is edited in the live file too: keep a switch from landing in between.
+  return withSwitchLock(async () => {
+    const key = apiKey.trim();
+    if (!key) throw new Error('API key cannot be empty');
+    const { text, isActive } = await loadProfileSettings(profileName);
+    const settings = parseSettings(text, `Settings of "${profileName}"`);
+    const env = readEnv(settings);
+    if (!env.ANTHROPIC_BASE_URL) {
+      throw new Error(`Profile "${profileName}" does not use a custom provider endpoint, so there is no key to update`);
+    }
+    const { settings: updated, variable } = replaceCredential(settings, key);
+    await saveProfileSettings(profileName, serializeSettings(updated), isActive);
+    return { variable };
+  });
 }
 
 export async function setProfileModels(profileName: string, models: ModelOverrides): Promise<void> {
-  const { text, isActive } = await loadProfileSettings(profileName);
-  const settings = parseSettings(text, `Settings of "${profileName}"`);
-  const resolved = expandModelOverrides(models);
-  if (Object.values(resolved).every(value => !value)) {
-    throw new Error('No models were provided');
-  }
-  // ANTHROPIC_MODEL pins the main session; if the profile has one it must follow the tier the user chose.
-  if (!resolved.main && readEnv(settings).ANTHROPIC_MODEL) {
-    resolved.main = resolved.sonnet ?? resolved.opus;
-  }
-  await saveProfileSettings(profileName, serializeSettings(replaceModels(settings, resolved)), isActive);
+  // The active profile is edited in the live file too: keep a switch from landing in between.
+  return withSwitchLock(async () => {
+    const { text, isActive } = await loadProfileSettings(profileName);
+    const settings = parseSettings(text, `Settings of "${profileName}"`);
+    const resolved = expandModelOverrides(models);
+    if (Object.values(resolved).every(value => !value)) {
+      throw new Error('No models were provided');
+    }
+    // ANTHROPIC_MODEL pins the main session; if the profile has one it must follow the tier the user chose.
+    if (!resolved.main && readEnv(settings).ANTHROPIC_MODEL) {
+      resolved.main = resolved.sonnet ?? resolved.opus;
+    }
+    await saveProfileSettings(profileName, serializeSettings(replaceModels(settings, resolved)), isActive);
+  });
 }
 
 function expandModelOverrides(models: ModelOverrides): ModelSet {
@@ -624,46 +681,52 @@ export interface RefreshResult {
  * keeping its API key. Used to pick up newer model names after upgrading cc-switch.
  */
 export async function refreshProfileFromTemplate(profileName: string): Promise<RefreshResult> {
-  const { text, isActive } = await loadProfileSettings(profileName);
-  const settings = parseSettings(text, `Settings of "${profileName}"`);
-  const summary = summarizeSettings(settings);
-  const provider = summary.providerId ? findProvider(summary.providerId) : undefined;
-  if (!provider) {
-    throw new Error(`Profile "${profileName}" does not match a built-in provider, so there are no defaults to apply`);
-  }
+  // The active profile is edited in the live file too: keep a switch from landing in between.
+  return withSwitchLock(async () => {
+    const { text, isActive } = await loadProfileSettings(profileName);
+    const settings = parseSettings(text, `Settings of "${profileName}"`);
+    const summary = summarizeSettings(settings);
+    const provider = summary.providerId ? findProvider(summary.providerId) : undefined;
+    if (!provider) {
+      throw new Error(`Profile "${profileName}" does not match a built-in provider, so there are no defaults to apply`);
+    }
 
-  if (!hasRecommendedModels(provider)) {
-    throw new Error(`${provider.label} has no recommended model defaults to apply; use the model you chose when creating the profile`);
-  }
+    if (!hasRecommendedModels(provider)) {
+      throw new Error(`${provider.label} has no recommended model defaults to apply; use the model you chose when creating the profile`);
+    }
 
-  const env = readEnv(settings);
-  const apiKey = env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || undefined;
-  // Cloud platforms keep their region, project and resource: they are the user's values, not defaults.
-  const fieldValues: Record<string, string> = {};
-  for (const field of provider.fields ?? []) {
-    const value = env[field.env];
-    if (value) fieldValues[field.env] = value;
-  }
-  const selection = resolveSelection({
-    template: provider.id,
-    endpoint: summary.endpointId,
-    baseUrl: summary.endpointId ? undefined : summary.baseUrl,
-    env: fieldValues,
+    const env = readEnv(settings);
+    const apiKey = env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || undefined;
+    // Cloud platforms keep their region, project and resource: they are the user's values, not defaults.
+    const fieldValues: Record<string, string> = {};
+    for (const field of provider.fields ?? []) {
+      const value = env[field.env];
+      if (value) fieldValues[field.env] = value;
+    }
+    const selection = resolveSelection({
+      template: provider.id,
+      endpoint: summary.endpointId,
+      baseUrl: summary.endpointId ? undefined : summary.baseUrl,
+      env: fieldValues,
+    });
+    const updated = applyProvider(settings, { ...selection.application, apiKey });
+    // A Foundry API key is a credential the user supplied, not a default to reset.
+    if (env.ANTHROPIC_FOUNDRY_API_KEY && provider.id === 'foundry') {
+      updated.env = { ...(updated.env as Record<string, unknown>), ANTHROPIC_FOUNDRY_API_KEY: env.ANTHROPIC_FOUNDRY_API_KEY };
+    }
+    await saveProfileSettings(profileName, serializeSettings(updated), isActive);
+    return { provider, endpoint: selection.endpoint };
   });
-  const updated = applyProvider(settings, { ...selection.application, apiKey });
-  // A Foundry API key is a credential the user supplied, not a default to reset.
-  if (env.ANTHROPIC_FOUNDRY_API_KEY && provider.id === 'foundry') {
-    updated.env = { ...(updated.env as Record<string, unknown>), ANTHROPIC_FOUNDRY_API_KEY: env.ANTHROPIC_FOUNDRY_API_KEY };
-  }
-  await saveProfileSettings(profileName, serializeSettings(updated), isActive);
-  return { provider, endpoint: selection.endpoint };
 }
 
 /** Reset the settings of a profile to plain Claude Code defaults (no custom provider). */
 export async function clearProfileProvider(profileName: string): Promise<void> {
-  const { text, isActive } = await loadProfileSettings(profileName);
-  const settings = parseSettings(text, `Settings of "${profileName}"`);
-  await saveProfileSettings(profileName, serializeSettings(clearProvider(settings)), isActive);
+  // The active profile is edited in the live file too: keep a switch from landing in between.
+  return withSwitchLock(async () => {
+    const { text, isActive } = await loadProfileSettings(profileName);
+    const settings = parseSettings(text, `Settings of "${profileName}"`);
+    await saveProfileSettings(profileName, serializeSettings(clearProvider(settings)), isActive);
+  });
 }
 
 /**
@@ -690,3 +753,54 @@ export async function getProfileConnection(profileName: string): Promise<{
     providerLabel: summary.providerLabel,
   };
 }
+
+// --- Read-only snapshot (parallel profiles) ---
+
+export interface ProfileSnapshot {
+  name: string;
+  /** settings.json text of the profile (the live file for the globally active profile) */
+  settingsText: string;
+  /** True when the profile is the globally active one */
+  isActive: boolean;
+  type: ProfileType;
+  /** Managed path name -> where its authoritative copy lives right now */
+  managedSources: Record<string, string>;
+}
+
+/**
+ * Everything needed to reproduce a profile elsewhere. For the globally active profile the live files are
+ * authoritative; otherwise the stored copies are. `fn` runs while the switch lock is held, so neither the
+ * read nor whatever `fn` copies from `managedSources` (live paths, for the active profile) can overlap a
+ * global switch: a snapshot never mixes two profiles or labels one profile's live files as another's.
+ * Reads the profile store and the live config but never writes them.
+ */
+export async function withProfileSnapshot<T>(profileName: string, fn: (snapshot: ProfileSnapshot) => Promise<T>): Promise<T> {
+  assertValidProfileName(profileName);
+  return withSwitchLock(async () => fn(await readSnapshotLocked(profileName)));
+}
+
+/** A snapshot whose contents may be used only for reading after the lock is released. */
+export async function readProfileSnapshot(profileName: string): Promise<ProfileSnapshot> {
+  return withProfileSnapshot(profileName, async snapshot => snapshot);
+}
+
+async function readSnapshotLocked(profileName: string): Promise<ProfileSnapshot> {
+  const { text, isActive } = await loadProfileSettings(profileName);
+  parseSettings(text, `Settings of "${profileName}"`);
+  const meta = await readProfileMeta(profileName);
+
+  const managedSources: Record<string, string> = {};
+  for (const name of managedPathsOf(meta)) {
+    const source = isActive ? getClaudeManagedPath(name) : getProfileManagedPath(profileName, name);
+    if (source) managedSources[name] = source;
+  }
+  return {
+    name: profileName,
+    settingsText: text,
+    isActive,
+    type: meta?.type === 'full' ? 'full' : 'settings',
+    managedSources,
+  };
+}
+
+export { profileExists };

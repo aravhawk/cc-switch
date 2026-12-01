@@ -248,3 +248,58 @@ export function summarizeSettings(settings: SettingsObject): SettingsSummary {
 export function readEnv(settings: SettingsObject): Record<string, string> {
   return getEnv(settings);
 }
+
+/**
+ * Top-level settings that decide how Claude Code authenticates. Like the provider env block they
+ * belong to the profile, not to a copy of it.
+ */
+export const PROFILE_AUTH_SETTING_KEYS: readonly string[] = [
+  'apiKeyHelper',
+  'awsAuthRefresh',
+  'awsCredentialExport',
+  'gcpAuthRefresh',
+  'forceLoginMethod',
+  'forceLoginOrgUUID',
+];
+
+/**
+ * Return `target` with its provider, credential and login settings replaced by those of `source`.
+ * Everything else in `target` (permissions, hooks, the user's own env values, a /model choice that is
+ * valid for the provider) is kept. Used to refresh a copy of a profile without discarding changes made
+ * in the copy. Pure.
+ */
+export function overlayProviderSettings(target: SettingsObject, source: SettingsObject): SettingsObject {
+  const sourceEnv = getEnv(source);
+  const targetRawEnv = target.env && typeof target.env === 'object' && !Array.isArray(target.env)
+    ? { ...(target.env as Record<string, unknown>) }
+    : {};
+  const sourceRawEnv = source.env && typeof source.env === 'object' && !Array.isArray(source.env)
+    ? (source.env as Record<string, unknown>)
+    : {};
+
+  const owned = new Set([
+    ...PROVIDER_ENV_KEYS,
+    ...keysSetByCurrentProvider(getEnv(target)),
+    ...keysSetByCurrentProvider(sourceEnv),
+  ]);
+  for (const key of owned) {
+    if (key in sourceRawEnv) targetRawEnv[key] = sourceRawEnv[key];
+    else delete targetRawEnv[key];
+  }
+
+  const result: SettingsObject = { ...target };
+  for (const key of PROFILE_AUTH_SETTING_KEYS) {
+    if (key in source) result[key] = source[key];
+    else delete result[key];
+  }
+
+  // Same rule as applyProvider: a pinned Claude model ID would be rejected by a custom endpoint.
+  if (sourceEnv.ANTHROPIC_BASE_URL && typeof result.model === 'string' && !PORTABLE_MODEL_ALIASES.test(result.model.trim())) {
+    if (result.model !== source.model) delete result.model;
+  }
+  if (result.model === undefined && typeof source.model === 'string') result.model = source.model;
+
+  if (Object.keys(targetRawEnv).length > 0) result.env = targetRawEnv;
+  else delete result.env;
+  return result;
+}
