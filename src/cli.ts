@@ -253,7 +253,7 @@ function assertModifiersAllowed(opts: CliOptions, action: Action | undefined): v
     if (used) throw new UsageError(`${used[0]} can only be used with --create.`);
   }
 
-  const keyFlagUsed = opts.apiKey || opts.apiKeyEnv || opts.apiKeyStdin;
+  const keyFlagUsed = hasExplicitApiKeySource(opts);
   if (keyFlagUsed && action !== 'create' && action !== 'set-key') {
     throw new UsageError('API key options can only be used with --create or --set-key.');
   }
