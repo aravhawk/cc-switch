@@ -116,9 +116,9 @@ export function applyProvider(settings: SettingsObject, application: ProviderApp
     ? { ...(settings.env as Record<string, unknown>) }
     : {};
 
-  const stringEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(rawEnv)) if (typeof value === 'string') stringEnv[key] = value;
-  for (const key of [...PROVIDER_ENV_KEYS, ...keysSetByCurrentProvider(stringEnv)]) delete rawEnv[key];
+  // getEnv coerces numbers and booleans, so a hand-edited `"CLAUDE_CODE_USE_VERTEX": 1` identifies the
+  // current provider here exactly as it does in summarizeSettings and overlayProviderSettings.
+  for (const key of [...PROVIDER_ENV_KEYS, ...keysSetByCurrentProvider(getEnv(settings))]) delete rawEnv[key];
 
   const env: Record<string, unknown> = rawEnv;
 

@@ -115,6 +115,15 @@ describe('env ownership', () => {
     const settings = { env: { CLAUDE_CODE_USE_VERTEX: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'p', CLOUD_ML_REGION: 'global', KEEP: '1' } };
     expect(clearProvider(settings).env).toEqual({ KEEP: '1' });
   });
+
+  it('recognizes the current provider when its switch was hand-edited as a number or boolean', () => {
+    // settings.json is often edited by hand; --show already reports these as Vertex.
+    for (const flag of [1, true]) {
+      const settings = { env: { CLAUDE_CODE_USE_VERTEX: flag, ANTHROPIC_VERTEX_PROJECT_ID: 'p', CLOUD_ML_REGION: 'global', KEEP: '1' } };
+      expect(summarizeSettings(settings).providerId).toBe('vertex');
+      expect(clearProvider(settings).env).toEqual({ KEEP: '1' });
+    }
+  });
 });
 
 describe('clearProvider', () => {
