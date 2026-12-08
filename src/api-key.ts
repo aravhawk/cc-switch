@@ -26,11 +26,11 @@ async function readAllStdin(): Promise<string> {
 }
 
 export function hasExplicitApiKeySource(flags: ApiKeyFlags): boolean {
-  return Boolean(flags.apiKey || flags.apiKeyEnv || flags.apiKeyStdin);
+  return flags.apiKey !== undefined || flags.apiKeyEnv !== undefined || Boolean(flags.apiKeyStdin);
 }
 
 export async function resolveApiKey(flags: ApiKeyFlags, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
-  const sources = [flags.apiKey ? '--api-key' : '', flags.apiKeyEnv ? '--api-key-env' : '', flags.apiKeyStdin ? '--api-key-stdin' : '']
+  const sources = [flags.apiKey !== undefined ? '--api-key' : '', flags.apiKeyEnv !== undefined ? '--api-key-env' : '', flags.apiKeyStdin ? '--api-key-stdin' : '']
     .filter(Boolean);
   if (sources.length > 1) {
     throw new Error(`Use only one of --api-key, --api-key-env and --api-key-stdin (got ${sources.join(', ')})`);
@@ -42,13 +42,14 @@ export async function resolveApiKey(flags: ApiKeyFlags, env: NodeJS.ProcessEnv =
     return key;
   }
 
-  if (flags.apiKeyEnv) {
+  if (flags.apiKeyEnv !== undefined) {
+    if (!flags.apiKeyEnv) throw new Error('--api-key-env needs a variable name');
     const key = env[flags.apiKeyEnv]?.trim();
     if (!key) throw new Error(`Environment variable ${flags.apiKeyEnv} is not set or is empty`);
     return key;
   }
 
-  if (flags.apiKey) {
+  if (flags.apiKey !== undefined) {
     const key = flags.apiKey.trim();
     if (!key) throw new Error('API key cannot be empty');
     return key;
