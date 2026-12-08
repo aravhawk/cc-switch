@@ -533,7 +533,15 @@ async function createProfileLocked(profileName: string, options: CreateProfileOp
     // Roll back so a failed create never leaves a half-built profile or provider settings behind.
     await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
     if (liveModified) await atomicWrite(getClaudeSettingsPath(), liveText).catch(() => undefined);
-    await applyManagedTransition(state.activeProfile, planManagedTransition(newMeta, activeMeta)).catch(() => undefined);
+    // Only the paths cleared above were changed in the Claude directory; put them back from the
+    // outgoing profile's store (just mirrored). Paths the new profile manages were only copied from
+    // the live directory, so they are the user's own files and must not be removed here.
+    for (const name of plan.clear) {
+      const claudePath = getClaudeManagedPath(name);
+      if (claudePath) {
+        await replacePath(getProfileManagedPath(state.activeProfile, name), claudePath).catch(() => undefined);
+      }
+    }
     throw error;
   }
 
