@@ -1,9 +1,10 @@
 import { Command, CommanderError } from 'commander';
 import { account, changeAccount, listAccounts } from './accounts.js';
 import { editConfig, profiles } from './config.js';
+import { sharedDirectory, syncWithWarnings } from './sync.js';
 import { launchCodex } from './launch.js';
 
-const actions = ['create', 'rename', 'remove', 'restore', 'switch', 'list', 'current', 'login', 'status', 'logout', 'run', 'config', 'profiles'] as const;
+const actions = ['create', 'rename', 'remove', 'restore', 'switch', 'list', 'current', 'login', 'status', 'logout', 'run', 'config', 'profiles', 'sync', 'sharedDir'] as const;
 type Action = typeof actions[number];
 
 function program() {
@@ -22,6 +23,10 @@ function program() {
     .option('--with-api-key', 'Let codex login read an API key from stdin')
     .option('--status [name]', 'Run codex login status')
     .option('--logout <name>', 'Run codex logout')
+    .option('--shared-dir', 'Create and print the source directory for shared files')
+    .option('--sync <name>', 'Refresh shared instructions and selected settings')
+    .option('--prefs <keys>', 'Comma-separated preference keys, or - to stop sharing')
+    .option('--mcp <names>', 'Comma-separated MCP names, or - to stop sharing')
     .option('--profiles <name>', 'List native configuration profiles')
     .option('--config <name>', 'Edit a managed configuration')
     .option('--profile <id>', 'Target a native NAME.config.toml overlay')
@@ -53,7 +58,7 @@ export async function codexCommand(argv: string[]): Promise<void> {
       (action === 'rename' && !arg) || (sep >= 0 && action !== 'run')) {
     throw new Error('Choose one Codex action. Use --rename OLD NEW or --run [NAME] -- ARGS.');
   }
-  const allowed: Record<string, Action[]> = { json: ['list'], withApiKey: ['login'] };
+  const allowed: Record<string, Action[]> = { prefs: ['sync'], mcp: ['sync'], json: ['list'], withApiKey: ['login'] };
   for (const key of ['profile', 'model', 'effort', 'provider', 'baseUrl', 'envKey', 'feature', 'permissions']) {
     allowed[key] = ['config'];
   }
@@ -71,6 +76,8 @@ export async function codexCommand(argv: string[]): Promise<void> {
       for (const a of data.removed) console.log(`  ${a.name} (removed, use --restore)`);
       return;
     }
+    case 'sharedDir': return console.log(await sharedDirectory());
+    case 'sync': return syncWithWarnings(await account(name), opts);
     case 'config': return console.log(await editConfig(await account(name), opts));
     case 'profiles':
       for (const file of await profiles((await account(name)).home)) console.log(file.replace('.config.toml', ''));
@@ -80,7 +87,9 @@ export async function codexCommand(argv: string[]): Promise<void> {
       const args = action === 'run' ? (sep < 0 ? [] : argv.slice(sep + 1))
         : action === 'status' ? ['login', 'status']
         : opts.withApiKey ? ['login', '--with-api-key'] : [action];
-      process.exitCode = await launchCodex(await account(name), args);
+      const target = await account(name);
+      if (action === 'run' && target.managed) await syncWithWarnings(target);
+      process.exitCode = await launchCodex(target, args);
       return;
     }
     default:
