@@ -1,0 +1,51 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+  actions: read
+
+concurrency:
+  group: dependabot-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  merge:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Never check out or execute the PR branch with this token.
+      - name: Merge the checked head once CI passes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Without required branch checks, --auto can merge immediately.
+          # Wait for PR CI to register and exclude this base-branch workflow.
+          while true; do
+            pr=$(gh pr view "$PR_URL" --json state,headRefOid,statusCheckRollup)
+            jq -e --arg sha "$HEAD_SHA" '.state == "OPEN" and .headRefOid == $sha' <<<"$pr" >/dev/null || exit 0
+            checks=$(jq '[.statusCheckRollup[] | select(.workflowName != "Dependabot auto-merge")]' <<<"$pr")
+            if jq -e 'any(.[]; .workflowName == "CI" and .conclusion == "SUCCESS") and
+              all(.[]; (.conclusion // .state) | IN("SUCCESS", "NEUTRAL", "SKIPPED"))' <<<"$checks" >/dev/null; then
+              break
+            fi
+            if jq -e 'any(.[]; (.conclusion // .state) | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"))' <<<"$checks" >/dev/null; then
+              exit 1
+            fi
+            sleep 15
+          done
+          gh pr merge --auto --merge "$PR_URL" --match-head-commit "$HEAD_SHA"

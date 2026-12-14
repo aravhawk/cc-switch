@@ -14,14 +14,15 @@
  *   .cc-switch.json bookkeeping: what was written, so changes made inside the session are not discarded
  * Everything else belongs to Claude Code and is only removed by --clean --purge.
  */
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { fingerprint, replacePath, sha256 } from './core/sync.js';
+import { launch } from './core/launcher.js';
+export { fingerprint } from './core/sync.js';
+export { detectShell, formatShellEnv, SHELL_KINDS, type ShellKind } from './core/launcher.js';
 import {
   chmod,
   lstat,
   mkdir,
   readdir,
-  readFile,
   readlink,
   rm,
   rmdir,
@@ -29,7 +30,6 @@ import {
   symlink,
   unlink,
 } from 'node:fs/promises';
-import { constants as osConstants } from 'node:os';
 import { join, resolve } from 'node:path';
 import { atomicWrite, isNotFound, PRIVATE_DIR_MODE, readTextIfExists } from './fs-utils.js';
 import { deleteKeychainLogin, type KeychainRemoval } from './keychain.js';
@@ -42,7 +42,7 @@ import {
   getParallelRoot,
   OUTER_CONFIG_DIR_ENV,
 } from './paths.js';
-import { findShellEnvConflicts, profileExists, replacePath, withProfileSnapshot, type ProfileSnapshot } from './profiles.js';
+import { findShellEnvConflicts, profileExists, withProfileSnapshot, type ProfileSnapshot } from './profiles.js';
 import { overlayProviderSettings, parseSettings, serializeSettings } from './settings.js';
 import { readState } from './state.js';
 import { assertValidProfileName, validateProfileName } from './validation.js';
@@ -98,10 +98,6 @@ export interface SyncOptions {
 
 // --- Helpers ---
 
-function sha256(text: string | Buffer): string {
-  return createHash('sha256').update(text).digest('hex');
-}
-
 function errorCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | undefined)?.code;
 }
@@ -113,31 +109,6 @@ async function lstatOrUndefined(path: string) {
     if (isNotFound(error)) return undefined;
     throw error;
   }
-}
-
-/** Content fingerprint of a file or directory tree (symlinks are hashed by target, never followed). */
-export async function fingerprint(path: string): Promise<string | undefined> {
-  const hash = createHash('sha256');
-  const walk = async (current: string, rel: string): Promise<void> => {
-    const info = await lstat(current);
-    if (info.isSymbolicLink()) {
-      hash.update(`L ${rel} ${await readlink(current)}\0`);
-    } else if (info.isDirectory()) {
-      hash.update(`D ${rel}\0`);
-      for (const entry of (await readdir(current)).sort()) await walk(join(current, entry), `${rel}/${entry}`);
-    } else {
-      hash.update(`F ${rel} ${info.size}\0`);
-      hash.update(await readFile(current));
-      hash.update('\0');
-    }
-  };
-  try {
-    await walk(path, '.');
-  } catch (error) {
-    if (isNotFound(error)) return undefined;
-    throw error;
-  }
-  return hash.digest('hex');
 }
 
 async function readMarker(dir: string): Promise<Marker | undefined> {
@@ -422,32 +393,6 @@ export function isolatedEnvVars(profileName: string): Record<string, string> {
   };
 }
 
-export type ShellKind = 'posix' | 'fish' | 'powershell';
-
-export const SHELL_KINDS: readonly ShellKind[] = ['posix', 'fish', 'powershell'];
-
-export function detectShell(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): ShellKind {
-  const shell = env.SHELL ?? '';
-  if (/(^|[\\/])fish(\.exe)?$/i.test(shell)) return 'fish';
-  if (platform === 'win32' && !shell) return 'powershell';
-  return 'posix';
-}
-
-export function formatShellEnv(vars: Record<string, string>, shell: ShellKind): string {
-  return Object.entries(vars)
-    .map(([name, value]) => {
-      switch (shell) {
-        case 'fish':
-          return `set -gx ${name} '${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}';`;
-        case 'powershell':
-          return `$env:${name} = '${value.replace(/'/g, "''")}'`;
-        default:
-          return `export ${name}='${value.replace(/'/g, "'\\''")}'`;
-      }
-    })
-    .join('\n');
-}
-
 // --- Launch ---
 
 export interface LaunchOptions {
@@ -463,37 +408,7 @@ export function launchClaude(profileName: string, args: string[], options: Launc
   const command = options.command ?? (process.env[CLAUDE_BIN_ENV]?.trim() || 'claude');
   const env = { ...(options.env ?? process.env), ...isolatedEnvVars(profileName) };
 
-  return new Promise((resolveExit, reject) => {
-    const child = spawn(command, args, { stdio: 'inherit', env });
-    const ignore = () => undefined;
-    const forward = (signal: NodeJS.Signals) => () => {
-      child.kill(signal);
-    };
-    const handlers: Array<[NodeJS.Signals, () => void]> = [
-      ['SIGINT', ignore],
-      ['SIGTERM', forward('SIGTERM')],
-      ['SIGHUP', forward('SIGHUP')],
-    ];
-    for (const [signal, handler] of handlers) process.on(signal, handler);
-    const cleanup = () => {
-      for (const [signal, handler] of handlers) process.off(signal, handler);
-    };
-
-    child.once('error', error => {
-      cleanup();
-      if (isNotFound(error)) {
-        reject(new Error(`Could not start "${command}": not found. Install Claude Code, or set ${CLAUDE_BIN_ENV} to its path.`));
-      } else {
-        reject(error);
-      }
-    });
-    child.once('exit', (code, signal) => {
-      cleanup();
-      if (code !== null) return resolveExit(code);
-      const number = signal ? (osConstants.signals as Record<string, number>)[signal] : undefined;
-      resolveExit(128 + (number ?? 1));
-    });
-  });
+  return launch(command, args, env, `Install Claude Code, or set ${CLAUDE_BIN_ENV} to its path.`);
 }
 
 export function launchWarnings(env: NodeJS.ProcessEnv = process.env): string[] {

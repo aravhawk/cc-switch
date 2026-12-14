@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { isNotFound, PRIVATE_DIR_MODE } from './fs-utils.js';
@@ -59,19 +58,15 @@ async function isStaleLock(lockPath: string, staleMs: number): Promise<boolean> 
  */
 export async function withFileLock<T>(lockPath: string, options: FileLockOptions, fn: () => Promise<T>): Promise<T> {
   const deadline = Date.now() + options.timeoutMs;
-  const token = randomBytes(8).toString('hex');
   await mkdir(dirname(lockPath), { recursive: true, mode: PRIVATE_DIR_MODE });
   for (;;) {
     try {
       const handle = await open(lockPath, 'wx', 0o600);
       try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token }));
-      } catch (writeError) {
-        await handle.close().catch(() => undefined);
-        await rm(lockPath, { force: true }).catch(() => undefined);
-        throw writeError;
+        await handle.writeFile(JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+      } finally {
+        await handle.close();
       }
-      await handle.close();
       break;
     } catch (error) {
       if (errorCode(error) !== 'EEXIST') throw error;
@@ -86,20 +81,6 @@ export async function withFileLock<T>(lockPath: string, options: FileLockOptions
   try {
     return await fn();
   } finally {
-    await releaseLock(lockPath, token);
+    await rm(lockPath, { force: true }).catch(() => undefined);
   }
-}
-
-/**
- * Remove the lock only if it is still ours. If it was taken over as stale while `fn` ran,
- * the file now belongs to another process and deleting it would let a third one in.
- */
-async function releaseLock(lockPath: string, token: string): Promise<void> {
-  let owner: unknown;
-  try {
-    owner = (JSON.parse(await readFile(lockPath, 'utf-8')) as { token?: unknown }).token;
-  } catch {
-    return;
-  }
-  if (owner === token) await rm(lockPath, { force: true }).catch(() => undefined);
 }
