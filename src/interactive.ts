@@ -226,7 +226,8 @@ async function planFromTemplate(): Promise<CreationPlan> {
   return plan;
 }
 
-async function runCreateFlow(profiles: ProfileInfo[]): Promise<void> {
+/** Returns false when the user backed out at the review step and nothing was created. */
+async function runCreateFlow(profiles: ProfileInfo[]): Promise<boolean> {
   // The active profile's name is taken even before it has a stored copy (the implicit "default").
   const takenNames = new Set(profiles.map(p => p.name));
   takenNames.add((await getActiveProfileStatus()).name);
@@ -293,7 +294,7 @@ async function runCreateFlow(profiles: ProfileInfo[]): Promise<void> {
   const confirmed = answer(await clack.confirm({ message: 'Create and switch to this profile?', initialValue: true }));
   if (!confirmed) {
     clack.outro('Nothing was changed');
-    return;
+    return false;
   }
 
   const spin = clack.spinner();
@@ -335,6 +336,7 @@ async function runCreateFlow(profiles: ProfileInfo[]): Promise<void> {
       if (!ok.good) clack.log.warn('The profile was created anyway. Fix the problem and run "cc-switch --test", or edit the profile from the menu.');
     }
   }
+  return true;
 }
 
 /** Run the connection test without writing to stdout (the spinner owns the terminal). */
@@ -554,8 +556,7 @@ export async function interactiveMode(): Promise<void> {
     switch (action) {
       case 'switch': await runSwitchFlow(profiles); break;
       case 'create': {
-        await runCreateFlow(profiles);
-        clack.outro('All set. Start Claude Code to use the new profile.');
+        if (await runCreateFlow(profiles)) clack.outro('All set. Start Claude Code to use the new profile.');
         break;
       }
       case 'edit': await runEditFlow(profiles); break;

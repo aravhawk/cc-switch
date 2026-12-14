@@ -74,6 +74,13 @@ export async function withFileLock<T>(lockPath: string, options: FileLockOptions
       await handle.close();
       break;
     } catch (error) {
+      // Windows can deny exclusive creation while the previous lock is pending deletion.
+      // Retry only the open, preserving the original permission error at the deadline.
+      if (process.platform === 'win32' && errorCode(error) === 'EPERM'
+        && (error as NodeJS.ErrnoException).syscall === 'open' && Date.now() < deadline) {
+        await sleep(25);
+        continue;
+      }
       if (errorCode(error) !== 'EEXIST') throw error;
       if (await isStaleLock(lockPath, options.staleMs)) {
         await rm(lockPath, { force: true });
