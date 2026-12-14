@@ -572,6 +572,13 @@ describe('macOS Keychain naming', () => {
 });
 
 describe('overlayProviderSettings', () => {
+  it('refreshes or removes gateway header helpers while keeping local changes', () => {
+    const local = { theme: 'dark', customHeadersHelper: 'old-gateway' };
+    const source = { customHeadersHelper: 'new-gateway' };
+    expect(overlayProviderSettings(local, source)).toEqual({ theme: 'dark', ...source });
+    expect(overlayProviderSettings(local, {})).toEqual({ theme: 'dark' });
+  });
+
   it('replaces provider, key and login settings and keeps the rest', () => {
     const target = {
       model: 'claude-opus-4-1',
