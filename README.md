@@ -20,6 +20,10 @@ npm install -g @aravhawk/cc-switch     # or: pnpm add -g @aravhawk/cc-switch
 
 Needs Node.js 22.12+ and Claude Code (run it once so `~/.claude/settings.json` exists).
 
+### Claude Code compatibility
+
+Checked with Claude Code 2.1.346. Applying or clearing a provider removes the previous gateway's `customHeadersHelper`. Parallel sessions refresh this helper from their profile on sync. Organization login policies still apply. Claude Code may ask before resuming another account's conversation or refuse a noninteractive resume. See the [Claude Code changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md).
+
 ## Quick start
 
 Run `cc-switch` with no arguments for a guided menu: pick a provider from a searchable list, enter your key (hidden), accept or change the models, and optionally test the connection. Or script it:

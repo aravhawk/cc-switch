@@ -12,6 +12,14 @@ import {
 const base = { models: {}, env: {} };
 
 describe('applyProvider', () => {
+  it('drops gateway header helpers on provider replacement and clear', () => {
+    const before = { customHeadersHelper: 'old-gateway', theme: 'dark' };
+    const after = applyProvider(before, { ...base, auth: 'none', baseUrl: 'http://localhost:1234' });
+    expect(after).not.toHaveProperty('customHeadersHelper');
+    expect(clearProvider(before)).toEqual({ theme: 'dark' });
+    expect(before.customHeadersHelper).toBe('old-gateway');
+  });
+
   it('clears provider keys left by a previous provider but keeps unrelated env', () => {
     const before = {
       env: {
