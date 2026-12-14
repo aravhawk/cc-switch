@@ -53,3 +53,21 @@ describe('a failed switch', () => {
     expect((await readState()).activeProfile).toBe('full1');
   });
 });
+
+describe('a failed create', () => {
+  it('never deletes live files the new full profile was copying', async () => {
+    await mkdir(join(sandbox.claudeDir, 'skills'), { recursive: true });
+    await writeFile(join(sandbox.claudeDir, 'skills', 'a.md'), 'user-skill');
+
+    fault.failCopy = true;
+    await expect(
+      createProfile('full1', { template: 'zai', apiKey: 'FULL1-SECRET-0123456789', full: true, managedPaths: ['skills'] })
+    ).rejects.toThrow(/simulated/);
+    fault.failCopy = false;
+
+    // The outgoing profile never managed skills/, so it is the user's data and must survive the rollback.
+    expect(await readFile(join(sandbox.claudeDir, 'skills', 'a.md'), 'utf-8')).toBe('user-skill');
+    expect((await sandbox.readSettings()).env.MARKER).toBe('other-profile-settings');
+    expect((await readState()).activeProfile).not.toBe('full1');
+  });
+});
