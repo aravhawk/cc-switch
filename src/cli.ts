@@ -11,6 +11,7 @@ import {
   getProfileConnection,
   getProfileDetails,
   listProfiles,
+  profileExists,
   refreshProfileFromTemplate,
   renameProfile,
   setProfileApiKey,
@@ -584,6 +585,12 @@ async function runAction(action: Action, opts: CliOptions, passthrough: string[]
  */
 export async function runCommandLine(argv: string[]): Promise<boolean> {
   if (argv.length === 0) return false;
+  // Preserve the shorthand for an existing Claude profile named "codex".
+  if (argv[0] === 'codex' && (argv.length > 1 || !(await profileExists('codex')))) {
+    const { codexCommand } = await import('./codex/cli.js');
+    await codexCommand(argv.slice(1));
+    return true;
+  }
 
   // Everything after the first "--" belongs to Claude Code (--run), never to cc-switch.
   const separator = argv.indexOf('--');
