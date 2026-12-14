@@ -1,8 +1,13 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withFileLock } from '../src/lock.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const options = { timeoutMs: 2_000, staleMs: 60_000, busyMessage: 'busy' };
 let dir: string | undefined;
@@ -13,6 +18,15 @@ afterEach(async () => {
 });
 
 describe('withFileLock', () => {
+  it('handles a pending lock deletion only on Windows', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cc-switch-lock-'));
+    const denied = Object.assign(new Error('pending deletion'), { code: 'EPERM', syscall: 'open' });
+    vi.mocked(open).mockRejectedValueOnce(denied);
+    const result = withFileLock(join(dir, 'x.lock'), options, async () => 'ran');
+    if (process.platform === 'win32') await expect(result).resolves.toBe('ran');
+    else await expect(result).rejects.toBe(denied);
+  });
+
   it('removes its own lock file when done', async () => {
     dir = await mkdtemp(join(tmpdir(), 'cc-switch-lock-'));
     const lockPath = join(dir, 'x.lock');
