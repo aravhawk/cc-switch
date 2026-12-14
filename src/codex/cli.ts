@@ -1,8 +1,9 @@
 import { Command, CommanderError } from 'commander';
 import { account, changeAccount, listAccounts } from './accounts.js';
+import { editConfig, profiles } from './config.js';
 import { launchCodex } from './launch.js';
 
-const actions = ['create', 'rename', 'remove', 'restore', 'switch', 'list', 'current', 'login', 'status', 'logout', 'run'] as const;
+const actions = ['create', 'rename', 'remove', 'restore', 'switch', 'list', 'current', 'login', 'status', 'logout', 'run', 'config', 'profiles'] as const;
 type Action = typeof actions[number];
 
 function program() {
@@ -21,6 +22,16 @@ function program() {
     .option('--with-api-key', 'Let codex login read an API key from stdin')
     .option('--status [name]', 'Run codex login status')
     .option('--logout <name>', 'Run codex logout')
+    .option('--profiles <name>', 'List native configuration profiles')
+    .option('--config <name>', 'Edit a managed configuration')
+    .option('--profile <id>', 'Target a native NAME.config.toml overlay')
+    .option('--model <id>', 'Set the model ID')
+    .option('--effort <level>', 'Set reasoning effort')
+    .option('--provider <id>', 'Select a built-in or configured provider')
+    .option('--base-url <url>', 'Define a new Responses provider')
+    .option('--env-key <variable>', 'Name a provider key variable')
+    .option('--feature <settings...>', 'Set feature flags as NAME=true or NAME=false')
+    .option('--permissions <preset>', 'Select a built-in or custom permission profile')
     .option('--run [name]', 'Launch without switching. Pass Codex arguments after --');
 }
 
@@ -43,6 +54,9 @@ export async function codexCommand(argv: string[]): Promise<void> {
     throw new Error('Choose one Codex action. Use --rename OLD NEW or --run [NAME] -- ARGS.');
   }
   const allowed: Record<string, Action[]> = { json: ['list'], withApiKey: ['login'] };
+  for (const key of ['profile', 'model', 'effort', 'provider', 'baseUrl', 'envKey', 'feature', 'permissions']) {
+    allowed[key] = ['config'];
+  }
   for (const [key, targets] of Object.entries(allowed)) {
     if (opts[key] !== undefined && (!action || !targets.includes(action))) throw new Error(`Unexpected option: ${key}`);
   }
@@ -57,6 +71,10 @@ export async function codexCommand(argv: string[]): Promise<void> {
       for (const a of data.removed) console.log(`  ${a.name} (removed, use --restore)`);
       return;
     }
+    case 'config': return console.log(await editConfig(await account(name), opts));
+    case 'profiles':
+      for (const file of await profiles((await account(name)).home)) console.log(file.replace('.config.toml', ''));
+      return;
     case 'current': return console.log((await listAccounts()).active);
     case 'login': case 'status': case 'logout': case 'run': {
       const args = action === 'run' ? (sep < 0 ? [] : argv.slice(sep + 1))
