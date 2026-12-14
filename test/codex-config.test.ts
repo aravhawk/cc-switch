@@ -1,0 +1,66 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { account, changeAccount, type Account } from '../src/codex/accounts.js';
+import { editConfig } from '../src/codex/config.js';
+import { Document } from '../src/codex/toml.js';
+import { createSandbox, type Sandbox } from './helpers.js';
+
+const fault = vi.hoisted(() => ({ fail: false }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, rename: async (...args: Parameters<typeof fs.rename>) => {
+    if (fault.fail) throw new Error('interrupted');
+    return fs.rename(...args);
+  } };
+});
+
+let sandbox: Sandbox;
+let target: Account;
+let file: string;
+beforeEach(async () => {
+  sandbox = await createSandbox();
+  await changeAccount('create', 'work');
+  target = await account('work');
+  file = join(target.home, 'config.toml');
+});
+afterEach(async () => {
+  fault.fail = false;
+  await sandbox.cleanup();
+});
+
+it('only replaces targeted tokens, preserving CRLF, comments, quoted keys and unknown tables', async () => {
+  const text = "# header\r\n'model'  = 'old' # pin\r\n[features]\r\na = false # comment\r\n[[future]]\r\nx=999999999999999999";
+  await writeFile(file, text);
+  await editConfig(target, { model: 'new', feature: ['a=true', 'b=false'] });
+  expect(await readFile(file, 'utf8')).toBe(text.replace("'old'", '"new"').replace('false', 'true').replace('[[', 'b = false\r\n[['));
+});
+
+it('writes separate native profiles and defines only Responses endpoints', async () => {
+  await editConfig(target, { provider: 'local', baseUrl: 'http://localhost:1234/v1', envKey: 'LOCAL_KEY' });
+  const profile = await editConfig(target, { profile: 'review', provider: 'local', permissions: ':read-only', effort: 'high' });
+  expect(profile).toBe(join(target.home, 'review.config.toml'));
+  expect(await readFile(profile, 'utf8')).toContain('default_permissions = ":read-only"');
+  const base = new Document(await readFile(file, 'utf8'));
+  expect(base.value('model_providers.local.wire_api')).toBe('responses');
+  expect(base.has('profiles')).toBe(false);
+  await expect(editConfig(target, { provider: 'bad', baseUrl: 'http://example.com' })).rejects.toThrow();
+  await expect(editConfig(target, { profile: '../escape' })).rejects.toThrow();
+  await expect(editConfig(await account('default'), { model: 'x' })).rejects.toThrow(/unmanaged/);
+});
+
+it.each(['sandbox_mode = "read-only"', '[sandbox_workspace_write]'])('rejects incompatible base and overlay permissions with %s', async text => {
+  await writeFile(file, text);
+  await expect(editConfig(target, { profile: 'review', permissions: ':workspace' })).rejects.toThrow(/conflicts/);
+  await expect(editConfig(target, { permissions: ':workspace' })).rejects.toThrow(/conflicts/);
+  expect(await readFile(file, 'utf8')).toBe(text);
+});
+
+it('leaves the original intact on parse or atomic rename failure', async () => {
+  await writeFile(file, 'key = "sensitive');
+  await expect(editConfig(target, { model: 'new' })).rejects.toThrow(/^Invalid TOML\./);
+  await writeFile(file, 'model = "old"');
+  fault.fail = true;
+  await expect(editConfig(target, { model: 'new' })).rejects.toThrow(/interrupted/);
+  expect(await readFile(file, 'utf8')).toBe('model = "old"');
+});
