@@ -1,16 +1,10 @@
-import { randomBytes } from 'node:crypto';
 import {
   access,
-  copyFile,
-  cp,
-  mkdir,
   readdir,
   readFile,
   rename as fsRename,
   rm,
-  stat as fsStat,
 } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import {
   getClaudeManagedPath,
   getClaudeSettingsPath,
@@ -23,7 +17,9 @@ import {
   VALID_MANAGED_PATH_NAMES,
 } from './paths.js';
 import { atomicWrite, ensurePrivateDir, isNotFound, readTextIfExists } from './fs-utils.js';
-import { withFileLock } from './lock.js';
+import { withRegistryLock } from './core/registry.js';
+import { replacePath } from './core/sync.js';
+export { replacePath } from './core/sync.js';
 import { readState, updateState } from './state.js';
 import { assertValidProfileName, validateProfileName } from './validation.js';
 import {
@@ -91,39 +87,6 @@ function managedPathsOf(meta: ProfileMeta | null): string[] {
 
 // --- Managed path sync ---
 
-function tempSibling(path: string): string {
-  return `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-}
-
-type SyncResult = 'copied' | 'source-missing';
-
-/** Copy `source` over `dest` without ever leaving `dest` half-written. */
-export async function replacePath(source: string, dest: string): Promise<SyncResult> {
-  let sourceStat;
-  try {
-    sourceStat = await fsStat(source);
-  } catch (error) {
-    if (isNotFound(error)) return 'source-missing';
-    throw error;
-  }
-
-  await mkdir(dirname(dest), { recursive: true });
-  const staging = tempSibling(dest);
-  try {
-    if (sourceStat.isDirectory()) {
-      await cp(source, staging, { recursive: true, verbatimSymlinks: true });
-    } else {
-      await copyFile(source, staging);
-    }
-    await rm(dest, { recursive: true, force: true });
-    await fsRename(staging, dest);
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
-  return 'copied';
-}
-
 /** Save the live ~/.claude copy of each managed path into the profile store. */
 async function mirrorManagedPaths(profileName: string, managedPaths: string[]): Promise<void> {
   for (const name of managedPaths) {
@@ -171,11 +134,6 @@ async function applyManagedTransition(targetProfile: string, plan: ManagedTransi
 
 // --- Switch lock ---
 
-const SWITCH_LOCK_TIMEOUT_MS = 60_000;
-// A switch copies managed paths (plugins can be large), so only a very old lock counts as abandoned
-// while its process still exists; a lock whose process is gone is taken over at once.
-const SWITCH_LOCK_STALE_MS = 10 * 60_000;
-
 /**
  * Serialize everything that reads "which profile is active" and then relies on the live config
  * matching it: switch, create, rename, delete, edits of the active profile, and profile snapshots
@@ -184,16 +142,7 @@ const SWITCH_LOCK_STALE_MS = 10 * 60_000;
  * Not re-entrant: public functions take it once and call only unlocked helpers inside.
  */
 export function withSwitchLock<T>(fn: () => Promise<T>): Promise<T> {
-  const lockPath = getSwitchLockPath();
-  return withFileLock(
-    lockPath,
-    {
-      timeoutMs: SWITCH_LOCK_TIMEOUT_MS,
-      staleMs: SWITCH_LOCK_STALE_MS,
-      busyMessage: `Another cc-switch process is changing profiles. If none is running, delete ${lockPath}.`,
-    },
-    fn
-  );
+  return withRegistryLock(getSwitchLockPath(), fn);
 }
 
 // --- Helpers ---
