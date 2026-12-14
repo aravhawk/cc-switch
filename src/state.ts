@@ -1,5 +1,4 @@
-import { atomicWrite, isNotFound } from './fs-utils.js';
-import { readFile } from 'node:fs/promises';
+import { readRegistry, writeRegistry } from './core/registry.js';
 import { getStateFilePath } from './paths.js';
 import { validateProfileName } from './validation.js';
 import type { State } from './types.js';
@@ -15,20 +14,7 @@ function defaultState(): State {
 
 export async function readState(): Promise<State> {
   const statePath = getStateFilePath();
-  let raw: string;
-  try {
-    raw = await readFile(statePath, 'utf-8');
-  } catch (error) {
-    if (isNotFound(error)) return defaultState();
-    throw error;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error(`State file is corrupt: ${statePath}. Delete it to reset the active profile marker.`);
-  }
+  const parsed = await readRegistry(statePath, defaultState, 'Delete it to reset the active profile marker.');
 
   const candidate = parsed as Partial<State> | null;
   if (
@@ -46,7 +32,7 @@ export async function readState(): Promise<State> {
 }
 
 export async function writeState(state: State): Promise<void> {
-  await atomicWrite(getStateFilePath(), `${JSON.stringify(state, null, 2)}\n`);
+  await writeRegistry(getStateFilePath(), state);
 }
 
 export async function updateState(updates: Partial<State>): Promise<State> {
