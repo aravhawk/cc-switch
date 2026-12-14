@@ -1,16 +1,29 @@
-import { Command, CommanderError } from 'commander';
+import { Command, CommanderError, Option } from 'commander';
 import { account, changeAccount, listAccounts } from './accounts.js';
 import { editConfig, profiles } from './config.js';
 import { sharedDirectory, syncWithWarnings } from './sync.js';
-import { launchCodex } from './launch.js';
+import { detectShell, SHELL_KINDS } from '../core/launcher.js';
+import { isInteractiveTerminal } from '../ui.js';
+import { menu } from './menu.js';
+import { doctor, launchCodex, shellEnv, shellInit } from './launch.js';
 
-const actions = ['create', 'rename', 'remove', 'restore', 'switch', 'list', 'current', 'login', 'status', 'logout', 'run', 'config', 'profiles', 'sync', 'sharedDir'] as const;
+const actions = [
+  'create', 'rename', 'remove', 'restore', 'switch', 'list', 'current', 'login', 'status', 'logout', 'run',
+  'config', 'profiles', 'sync', 'sharedDir', 'shellEnv', 'shellInit', 'menu', 'doctor', 'clean',
+] as const;
 type Action = typeof actions[number];
 
 function program() {
   return new Command('cc-switch codex').exitOverride()
     .description('Select persistent Codex homes. Codex handles all sign-in and sign-out.')
     .argument('[account]', 'Select an account for subsequent launches')
+    .option('--menu', 'Choose an account and action interactively')
+    .option('--shell-init', 'Print a shell function so bare codex follows selection')
+    .option('--shell-env [name]', 'Print environment commands for a fixed account')
+    .addOption(new Option('--shell <kind>', 'Shell syntax').choices(SHELL_KINDS))
+    .option('--doctor [name]', 'Check configuration, environment and CLI availability')
+    .option('--clean <name>', 'Remove unchanged shared settings, keeping credentials and history')
+    .option('--pass-env <variable>', 'Allow a configured custom provider key for this run')
     .option('--create <name>', 'Create an empty home')
     .option('--rename <old> <new>', 'Rename an account without moving its home')
     .option('--remove <name>', 'Hide an inactive account, preserving its home')
@@ -41,6 +54,7 @@ function program() {
 }
 
 export async function codexCommand(argv: string[]): Promise<void> {
+  if (!argv.length && isInteractiveTerminal()) argv = ['--menu'];
   const cli = program();
   const sep = argv.indexOf('--');
   try {
@@ -58,7 +72,10 @@ export async function codexCommand(argv: string[]): Promise<void> {
       (action === 'rename' && !arg) || (sep >= 0 && action !== 'run')) {
     throw new Error('Choose one Codex action. Use --rename OLD NEW or --run [NAME] -- ARGS.');
   }
-  const allowed: Record<string, Action[]> = { prefs: ['sync'], mcp: ['sync'], json: ['list'], withApiKey: ['login'] };
+  const allowed: Record<string, Action[]> = {
+    prefs: ['sync'], mcp: ['sync'], json: ['list'], withApiKey: ['login'],
+    shell: ['shellInit', 'shellEnv'], passEnv: ['run'],
+  };
   for (const key of ['profile', 'model', 'effort', 'provider', 'baseUrl', 'envKey', 'feature', 'permissions']) {
     allowed[key] = ['config'];
   }
@@ -69,6 +86,21 @@ export async function codexCommand(argv: string[]): Promise<void> {
   const value = opts[action] ?? arg;
   const name = typeof value === 'string' ? value : undefined;
   switch (action) {
+    case 'menu': {
+      const args = await menu();
+      if (args) await codexCommand(args);
+      return;
+    }
+    case 'doctor':
+      process.exitCode = await doctor(await account(name));
+      return;
+    case 'clean': return syncWithWarnings(await account(name), {}, true);
+    case 'shellInit': return console.log(shellInit(opts.shell ?? detectShell()));
+    case 'shellEnv': {
+      const target = await account(name);
+      if (target.managed) await syncWithWarnings(target);
+      return console.log(await shellEnv(target, opts.shell ?? detectShell()));
+    }
     case 'list': {
       const data = await listAccounts();
       if (opts.json) return console.log(JSON.stringify(data, null, 2));
@@ -89,7 +121,7 @@ export async function codexCommand(argv: string[]): Promise<void> {
         : opts.withApiKey ? ['login', '--with-api-key'] : [action];
       const target = await account(name);
       if (action === 'run' && target.managed) await syncWithWarnings(target);
-      process.exitCode = await launchCodex(target, args);
+      process.exitCode = await launchCodex(target, args, undefined, opts.passEnv);
       return;
     }
     default:

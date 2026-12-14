@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 4.2.0
+
+### Added
+- Native Codex accounts with stable homes, independent login, parallel launch, shell integration and a terminal menu.
+- Format-preserving native profile edits, Responses providers, models, feature flags and permission presets.
+- Selective instructions, preference and MCP sync with local override preservation, diagnostics and reversible account removal.
+
+### Fixed
+- Applying or clearing a Claude provider drops the previous gateway's `customHeadersHelper`. Parallel sync follows the profile's helper.
+
 ## 4.1.0
 
 ### Added

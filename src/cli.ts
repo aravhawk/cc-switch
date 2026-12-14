@@ -100,7 +100,7 @@ export function buildProgram(): Command {
 
   program
     .name('cc-switch')
-    .description('Profile manager for Claude Code: switch between Anthropic, open-model providers, gateways and local models')
+    .description('Profile manager for Claude Code and Codex CLI. See cc-switch codex --help for Codex accounts.')
     .version(cliVersion, '-V, --version', 'output the version number')
     .argument('[profile]', 'Profile name to switch to')
     .option('--switch <name>', 'Switch to a different profile')
