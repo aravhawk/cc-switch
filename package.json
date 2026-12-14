@@ -1,7 +1,7 @@
 {
   "name": "@aravhawk/cc-switch",
-  "version": "4.1.0",
-  "description": "Profile manager for Claude Code: switch between Anthropic, open-model providers, gateways and local models",
+  "version": "4.2.0",
+  "description": "Switch Claude Code providers and Codex CLI accounts, or run them in parallel",
   "type": "module",
   "bin": {
     "cc-switch": "dist/index.js"
@@ -25,6 +25,7 @@
   "keywords": [
     "claude",
     "claude-code",
+    "codex",
     "cli",
     "profile-manager",
     "settings",
