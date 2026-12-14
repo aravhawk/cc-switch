@@ -1,25 +1,24 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
 
-permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  statuses: read
-  actions: read
+permissions: {}
 
 concurrency:
   group: dependabot-merge-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  merge:
+  checks:
+    permissions:
+      pull-requests: read
+      checks: read
+      statuses: read
+      actions: read
     if: >-
-      github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft
@@ -27,14 +26,14 @@ jobs:
     timeout-minutes: 30
     steps:
       # Never check out or execute the PR branch with this token.
-      - name: Merge the checked head once CI passes
+      - name: Wait for CI on this head
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Without required branch checks, --auto can merge immediately.
-          # Wait for PR CI to register and exclude this base-branch workflow.
+          # Wait for PR CI to register and exclude this workflow.
           while true; do
             pr=$(gh pr view "$PR_URL" --json state,headRefOid,statusCheckRollup)
             jq -e --arg sha "$HEAD_SHA" '.state == "OPEN" and .headRefOid == $sha' <<<"$pr" >/dev/null || exit 0
@@ -48,4 +47,20 @@ jobs:
             fi
             sleep 15
           done
-          gh pr merge --auto --merge "$PR_URL" --match-head-commit "$HEAD_SHA"
+
+  merge:
+    needs: checks
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Enable auto-merge for the checked head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh pr merge --auto --merge "$PR_URL" --match-head-commit "$HEAD_SHA"
