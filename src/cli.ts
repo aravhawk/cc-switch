@@ -11,6 +11,7 @@ import {
   getProfileConnection,
   getProfileDetails,
   listProfiles,
+  profileExists,
   refreshProfileFromTemplate,
   renameProfile,
   setProfileApiKey,
@@ -99,7 +100,7 @@ export function buildProgram(): Command {
 
   program
     .name('cc-switch')
-    .description('Profile manager for Claude Code: switch between Anthropic, open-model providers, gateways and local models')
+    .description('Profile manager for Claude Code and Codex CLI. See cc-switch codex --help for Codex accounts.')
     .version(cliVersion, '-V, --version', 'output the version number')
     .argument('[profile]', 'Profile name to switch to')
     .option('--switch <name>', 'Switch to a different profile')
@@ -584,6 +585,12 @@ async function runAction(action: Action, opts: CliOptions, passthrough: string[]
  */
 export async function runCommandLine(argv: string[]): Promise<boolean> {
   if (argv.length === 0) return false;
+  // Preserve the shorthand for an existing Claude profile named "codex".
+  if (argv[0] === 'codex' && (argv.length > 1 || !(await profileExists('codex')))) {
+    const { codexCommand } = await import('./codex/cli.js');
+    await codexCommand(argv.slice(1));
+    return true;
+  }
 
   // Everything after the first "--" belongs to Claude Code (--run), never to cc-switch.
   const separator = argv.indexOf('--');

@@ -112,6 +112,8 @@ function getEnv(settings: SettingsObject): Record<string, string> {
  */
 export function applyProvider(settings: SettingsObject, application: ProviderApplication): SettingsObject {
   const result: SettingsObject = { ...settings };
+  // A gateway header command must never run against a replacement endpoint.
+  delete result.customHeadersHelper;
   const rawEnv = settings.env && typeof settings.env === 'object' && !Array.isArray(settings.env)
     ? { ...(settings.env as Record<string, unknown>) }
     : {};
@@ -255,6 +257,7 @@ export function readEnv(settings: SettingsObject): Record<string, string> {
  */
 export const PROFILE_AUTH_SETTING_KEYS: readonly string[] = [
   'apiKeyHelper',
+  'customHeadersHelper',
   'awsAuthRefresh',
   'awsCredentialExport',
   'gcpAuthRefresh',

@@ -1,7 +1,7 @@
 {
   "name": "@aravhawk/cc-switch",
-  "version": "4.1.0",
-  "description": "Profile manager for Claude Code: switch between Anthropic, open-model providers, gateways and local models",
+  "version": "4.2.0",
+  "description": "Switch Claude Code providers and Codex CLI accounts, or run them in parallel",
   "type": "module",
   "bin": {
     "cc-switch": "dist/index.js"
@@ -25,6 +25,7 @@
   "keywords": [
     "claude",
     "claude-code",
+    "codex",
     "cli",
     "profile-manager",
     "settings",
@@ -59,14 +60,15 @@
     "provenance": true
   },
   "dependencies": {
-    "@clack/prompts": "^1.8.1",
+    "@clack/prompts": "^1.9.0",
     "commander": "^15.0.0",
-    "picocolors": "^1.1.1"
+    "picocolors": "^1.1.1",
+    "toml-eslint-parser": "^0.12.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "tsup": "^9.0.0",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   }
 }

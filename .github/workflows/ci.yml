@@ -44,6 +44,9 @@ jobs:
       - name: Smoke test the built CLI
         run: node dist/index.js --version
 
+      - name: Smoke test Codex homes and native profiles when available
+        run: node test/codex-smoke.mjs
+
   audit:
     runs-on: ubuntu-latest
     steps:
