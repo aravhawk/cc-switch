@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCommandLine } from '../src/cli.js';
 import { createSandbox, type Sandbox } from './helpers.js';
@@ -12,7 +13,7 @@ beforeEach(async () => {
   sandbox = await createSandbox({ env: {} });
   out = [];
   err = [];
-  vi.spyOn(console, 'log').mockImplementation((...args) => void out.push(args.join(' ')));
+  vi.spyOn(console, 'log').mockImplementation((...args) => void out.push(stripVTControlCharacters(args.join(' '))));
   vi.spyOn(console, 'error').mockImplementation((...args) => void err.push(args.join(' ')));
   process.exitCode = undefined;
 });
