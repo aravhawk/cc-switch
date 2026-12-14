@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+## 4.2.0
+
+### Added
+- Native Codex accounts with stable homes, independent login, parallel launch, shell integration and a terminal menu.
+- Format-preserving native profile edits, Responses providers, models, feature flags and permission presets.
+- Selective instructions, preference and MCP sync with local override preservation, diagnostics and reversible account removal.
+
 ### Fixed
-- Applying or clearing a provider did not recognize the current cloud provider when its switch had been hand-edited as a number or boolean (`"CLAUDE_CODE_USE_VERTEX": 1`), so the provider's own fields (project, region, ...) were left behind in the new settings although `--show` reported the provider correctly.
-- Declining the review step of the interactive create flow printed "Nothing was changed" followed by "All set. Start Claude Code to use the new profile."; it now stops at "Nothing was changed".
+- Applying or clearing a Claude provider drops the previous gateway's `customHeadersHelper`. Parallel sync follows the profile's helper.
 
 ## 4.1.0
 
