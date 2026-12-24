@@ -20,7 +20,7 @@ Supports 40+ providers: Anthropic, open-model labs (Z.ai GLM, Kimi, DeepSeek, Mi
 npm install -g @aravhawk/cc-switch     # or: pnpm add -g @aravhawk/cc-switch
 ```
 
-Needs Node.js 22.12+ and the CLI you use. For Claude Code, run it once so `~/.claude/settings.json` exists.
+Needs Node.js 26+ and the CLI you use. For Claude Code, run it once so `~/.claude/settings.json` exists.
 
 ### Claude Code compatibility
 
@@ -298,7 +298,7 @@ Environment variables: `CLAUDE_CONFIG_DIR` (default `~/.claude`), `CC_SWITCH_HOM
 
 ## Upgrading from v3
 
-- Requires Node.js 22.12+.
+- Requires Node.js 26+.
 - Existing profiles keep working. Run `cc-switch --refresh <profile>` to move to the new provider defaults.
 - `--template moonshot` / `kimi` still mean Kimi Code; the Moonshot platform API is `moonshot-api`.
 - `--list` is now a table; use `--list --json` in scripts. `--current` is unchanged.
