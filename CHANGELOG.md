@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Breaking:** cc-switch now requires Node.js 26 or newer.
+
 ## 4.2.0
 
 ### Added

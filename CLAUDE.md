@@ -79,7 +79,7 @@ The whole switch runs under the **switch lock** (`withSwitchLock`, `$CC_SWITCH_H
 
 ## Build System
 
-`tsup` compiles `src/index.ts` to ESM `dist/index.js` (target Node 22). The shebang is added by the tsup banner, NOT in source. Imports use `.js` extensions. The version is read from `package.json` at build time.
+`tsup` compiles `src/index.ts` to ESM `dist/index.js` (target Node 26). The shebang is added by the tsup banner, NOT in source. Imports use `.js` extensions. The version is read from `package.json` at build time.
 
 TypeScript 7 does not auto-load `@types/*`; `tsconfig.json` lists `"types": ["node"]`.
 
@@ -88,7 +88,7 @@ TypeScript 7 does not auto-load `@types/*`; `tsconfig.json` lists `"types": ["no
 - **No Next.js**: this is a CLI, intentionally not a web project
 - **No GUI, no cloud sync**: terminal and local filesystem only
 - **Package manager**: pnpm only
-- **Node**: 22.12+ (commander 15 and tsup 9 require it; Node 20 is end-of-life)
+- **Node**: 26+
 - **No non-ASCII** in code or CLI output (clack draws its own frame; we add nothing beyond ASCII)
 - **Runtime dependencies**: keep minimal (`@clack/prompts`, `commander`, `picocolors`)
 - Keep `pnpm audit` clean; update dependencies rather than adding overrides where possible
@@ -122,7 +122,7 @@ Renaming to the same name is a successful no-op ("Profile name unchanged").
 
 ## Publishing
 
-CI (`.github/workflows/ci.yml`) runs typecheck, tests and build on Node 22 and 24 across Linux, macOS and Windows, plus a weekly `pnpm audit`. Publishing is automated: `pnpm release:*` creates a GitHub release and `.github/workflows/publish.yml` publishes to npm with trusted publishing (OIDC) and provenance. Before releasing:
+CI (`.github/workflows/ci.yml`) runs typecheck, tests and build on Node 26 across Linux, macOS and Windows, plus a weekly `pnpm audit`. Publishing is automated: `pnpm release:*` creates a GitHub release and `.github/workflows/publish.yml` publishes to npm with trusted publishing (OIDC) and provenance. Before releasing:
 1. `pnpm check` and `pnpm audit` pass
 2. README provider table and CHANGELOG.md are current
 3. Provider defaults were re-verified against provider docs if more than a few weeks old
