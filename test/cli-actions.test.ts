@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCommandLine } from '../src/cli.js';
@@ -54,6 +57,32 @@ async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Pr
     apply(previous);
   }
 }
+
+describe('profile name casing', () => {
+  it.each([['--delete'], ['--rename', 'other'], ['--switch']])('protects the active profile on %s', async (action, ...rest) => {
+    expect(await run('--create', 'Work')).toBe(0);
+    await sandbox.writeSettings({ marker: 'live edit' });
+    expect(await run(action, 'work', ...rest)).toBe(1);
+    expect(await listedNames()).toEqual(['Work', 'default']);
+    expect(await sandbox.readSettings()).toEqual({ marker: 'live edit' });
+  });
+
+  it.each(['--create', '--rename'])('keeps DEFAULT separate from the implicit default on %s', async action => {
+    const caseSensitive = !existsSync(join(sandbox.claudeDir, 'SETTINGS.JSON'));
+    const args = action === '--rename' ? ['Work'] : [];
+    if (args.length) await mkdir(join(sandbox.homeDir, 'profiles', 'Work'), { recursive: true });
+    expect(await run(action, ...args, 'DEFAULT')).toBe(caseSensitive ? 0 : 1);
+    expect(await run('--create', 'other')).toBe(0);
+    expect((await listedNames()).sort()).toEqual(['other', 'default', ...(caseSensitive ? ['DEFAULT'] : args)].sort());
+  });
+
+  it('protects the stored spelling when an earlier switch saved a case alias', async () => {
+    expect(await run('--create', 'Work')).toBe(0);
+    await writeFile(join(sandbox.homeDir, 'state.json'), JSON.stringify({ activeProfile: 'work' }));
+    const aliasesWork = existsSync(join(sandbox.homeDir, 'profiles', 'work'));
+    expect(await run('--delete', 'Work')).toBe(aliasesWork ? 1 : 0);
+  });
+});
 
 describe('--rename', () => {
   beforeEach(async () => {
