@@ -140,12 +140,21 @@ export async function testConnection(input: ConnectionTestInput): Promise<Connec
   }
 
   const httpStatus = response.status;
-  const bodyText = await response.text().catch(() => '');
-  const detail = extractErrorMessage(redact(bodyText, input.apiKey));
-
   if (httpStatus >= 200 && httpStatus < 300) {
+    // A gateway can return a login page or an error envelope with HTTP 200.
+    const reply = await response.json().catch(() => undefined) as { type?: unknown; content?: unknown } | undefined;
+    if (reply?.type !== 'message' || !Array.isArray(reply.content)) {
+      return {
+        status: 'unreachable',
+        message: `HTTP ${httpStatus} did not include a valid Messages API response. Check the base URL and gateway.`,
+        httpStatus,
+        model,
+      };
+    }
     return { status: 'ok', message: `Endpoint accepted the key and answered with model "${model}".`, httpStatus, model };
   }
+  const bodyText = await response.text().catch(() => '');
+  const detail = extractErrorMessage(redact(bodyText, input.apiKey));
   if (httpStatus >= 300 && httpStatus < 400) {
     return {
       status: 'unreachable',
