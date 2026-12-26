@@ -29,10 +29,17 @@ const CUSTOM_PROVIDER: Provider = {
 export const PROVIDERS: readonly Provider[] = [...PROVIDER_CATALOG, CUSTOM_PROVIDER];
 
 const PROVIDER_INDEX = new Map<string, Provider>();
+const ENDPOINT_INDEX = new Map<string, DetectedProvider>();
 for (const provider of PROVIDERS) {
   PROVIDER_INDEX.set(provider.id.toLowerCase(), provider);
   for (const alias of provider.aliases ?? []) {
     PROVIDER_INDEX.set(alias.toLowerCase(), provider);
+  }
+  for (const endpoint of provider.endpoints) {
+    if (!endpoint.baseUrl) continue;
+    const url = normalizeUrl(endpoint.baseUrl);
+    // Keep the first catalog match when providers share an endpoint.
+    if (!ENDPOINT_INDEX.has(url)) ENDPOINT_INDEX.set(url, { provider, endpoint });
   }
 }
 
@@ -50,7 +57,8 @@ export function providerNeedsKey(provider: Provider): boolean {
 }
 
 function normalizeUrl(value: string): string {
-  return value.trim().replace(/\/+$/, '').toLowerCase();
+  // Paths can be case-sensitive. A false match lets --refresh rewrite a custom route.
+  return value.trim().replace(/\/+$/, '').replace(/^https?:\/\/[^/?#]+/i, origin => origin.toLowerCase());
 }
 
 export interface DetectedProvider {
@@ -77,13 +85,7 @@ export function detectProvider(env: Record<string, string>): DetectedProvider | 
   const baseUrl = env.ANTHROPIC_BASE_URL;
   if (!baseUrl) return withId('anthropic');
 
-  const wanted = normalizeUrl(baseUrl);
-  for (const provider of PROVIDERS) {
-    for (const endpoint of provider.endpoints) {
-      if (normalizeUrl(endpoint.baseUrl) === wanted) return { provider, endpoint };
-    }
-  }
-  return undefined;
+  return ENDPOINT_INDEX.get(normalizeUrl(baseUrl));
 }
 
 function withId(id: string): DetectedProvider | undefined {
@@ -182,21 +184,25 @@ export function resolveSelection(input: SelectionInput): Selection {
   const extraEnv = cleanExtraEnv(input.env);
 
   let endpoint: ProviderEndpoint | undefined;
-  if (input.endpoint) {
-    endpoint = provider.endpoints.find(e => e.id.toLowerCase() === input.endpoint!.trim().toLowerCase());
+  if (input.endpoint !== undefined) {
+    const endpointId = input.endpoint.trim().toLowerCase();
+    endpoint = provider.endpoints.find(e => e.id.toLowerCase() === endpointId);
     if (!endpoint) {
       const available = provider.endpoints.map(e => e.id).join(', ');
       throw new Error(
         provider.endpoints.length > 0
           ? `Provider "${provider.id}" has no endpoint "${input.endpoint}". Available endpoints: ${available}`
-          : `Provider "${provider.id}" has no selectable endpoints; use --base-url`
+          : `Provider "${provider.id}" has no selectable endpoints`
       );
     }
   } else {
     endpoint = provider.endpoints[0];
   }
 
-  const baseUrl = input.baseUrl?.trim() || endpoint?.baseUrl;
+  if (input.baseUrl !== undefined && provider.auth === 'native') {
+    throw new Error(`Provider "${provider.id}" does not support --base-url. Use the "custom" template for a gateway.`);
+  }
+  const baseUrl = input.baseUrl?.trim() ?? endpoint?.baseUrl;
   if (provider.auth !== 'native' && !baseUrl) {
     throw new Error(`Provider "${provider.id}" needs a base URL. Pass --base-url <url>.`);
   }

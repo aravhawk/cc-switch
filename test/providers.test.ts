@@ -133,6 +133,19 @@ describe('provider catalog', () => {
     }
   });
 
+  it('matches the scheme and host case-insensitively but keeps endpoint paths distinct', () => {
+    expect(detectProvider({ ANTHROPIC_BASE_URL: 'HTTPS://API.DEEPSEEK.COM/anthropic/' })?.provider.id).toBe('deepseek');
+    expect(detectProvider({ ANTHROPIC_BASE_URL: 'https://api.deepseek.com/Anthropic' })).toBeUndefined();
+  });
+
+  it.each([
+    [{ template: 'bedrock', endpoint: '' }, /endpoint/],
+    [{ template: 'deepseek', baseUrl: '  ' }, /base-url/],
+    [{ template: 'anthropic', baseUrl: 'https://gateway.example.com' }, /base-url/],
+  ] as const)('rejects %j instead of silently choosing a default endpoint', (input, message) => {
+    expect(() => resolveSelection(input)).toThrow(message);
+  });
+
   it('requires a model for hosts without defaults', () => {
     expect(() => resolveSelection({ template: 'ollama' })).toThrow(/--model/);
     expect(() => resolveSelection({ template: 'vllm' })).toThrow(/--model/);
