@@ -49,6 +49,17 @@ it('writes separate native profiles and defines only Responses endpoints', async
   await expect(editConfig(await account('default'), { model: 'x' })).rejects.toThrow(/unmanaged/);
 });
 
+it('adds a provider inside an inline provider map without rewriting its neighbors', async () => {
+  const existing = 'old = { name = "Old" } } # keep';
+  await writeFile(file, 'model_providers = { ' + existing + '\n');
+  await editConfig(target, { provider: 'local', baseUrl: 'http://localhost:1234/v1' });
+  const doc = new Document(await readFile(file, 'utf8'));
+  expect(doc.text).toContain(existing);
+  expect(doc.value('model_provider')).toBe('local');
+  expect(doc.value('model_providers.local.base_url')).toBe('http://localhost:1234/v1');
+  expect(doc.value('model_providers.local.wire_api')).toBe('responses');
+});
+
 it.each(['sandbox_mode = "read-only"', '[sandbox_workspace_write]'])('rejects incompatible base and overlay permissions with %s', async text => {
   await writeFile(file, text);
   await expect(editConfig(target, { profile: 'review', permissions: ':workspace' })).rejects.toThrow(/conflicts/);

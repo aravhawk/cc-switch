@@ -83,17 +83,21 @@ export class Document {
       return new Document(this.text.slice(0, start) + (literal ?? '') + this.text.slice(end));
     }
     if (value === undefined) return this;
+    // Inline tables are closed to later headers. Insert the remaining dotted
+    // key inside the nearest inline ancestor, even for a new provider.
+    for (let i = parts.length - 1; i > 0; i--) {
+      const inline = this.fields.get(parts.slice(0, i).join('.'))?.value;
+      if (inline?.type !== 'TOMLInlineTable') continue;
+      const at = inline.range[0] + 1;
+      const line = `${parts.slice(i).join('.')} = ${literal}`;
+      return new Document(this.text.slice(0, at) + line + (inline.body.length ? ',' : '') + this.text.slice(at));
+    }
     const newline = this.text.includes('\r\n') ? '\r\n' : '\n';
     const key = parts.pop()!;
     const parent = parts.join('.');
     const table = this.tables.get(parent);
     let at = this.firstTable;
     let line = `${key} = ${literal}`;
-    const inline = this.fields.get(parent)?.value;
-    if (inline?.type === 'TOMLInlineTable') {
-      at = inline.range[0] + 1;
-      return new Document(this.text.slice(0, at) + line + (inline.body.length ? ',' : '') + this.text.slice(at));
-    }
     if (table) {
       const end = this.text.indexOf('\n', table.range[1]);
       at = end < 0 ? this.text.length : end + 1;
