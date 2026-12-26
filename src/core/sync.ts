@@ -9,8 +9,66 @@ function tempSibling(path: string): string {
 
 type SyncResult = 'copied' | 'source-missing';
 
-/** Copy `source` over `dest` without ever leaving `dest` half-written. */
-export async function replacePath(source: string, dest: string): Promise<SyncResult> {
+export interface PathChanges {
+  clear(dest: string): Promise<void>;
+  replace(source: string, dest: string): Promise<SyncResult>;
+}
+
+/** Keep the exact previous entries until the caller commits its state. A profile's
+ * mirror may be older than the live file, or may never have owned it at all. */
+export async function withPathChanges<T>(fn: (changes: PathChanges) => Promise<T>): Promise<T> {
+  const undo: { dest: string; backup?: string }[] = [];
+  async function clear(dest: string) {
+    const backup = tempSibling(dest);
+    try {
+      await fsRename(dest, backup);
+      undo.push({ dest, backup });
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    }
+  }
+
+  async function install(staging: string, dest: string) {
+    await clear(dest);
+    await fsRename(staging, dest);
+    undo.push({ dest });
+  }
+
+  let result: T;
+  try {
+    result = await fn({ clear, replace: (source, dest) => stageAndReplace(source, dest, install) });
+  } catch (error) {
+    const failures: unknown[] = [];
+    for (const { dest, backup } of undo.reverse()) {
+      try {
+        if (backup) await fsRename(backup, dest);
+        else await rm(dest, { recursive: true, force: true });
+      } catch (restoreError) {
+        failures.push(restoreError);
+      }
+    }
+    if (failures.length) {
+      throw new AggregateError([error, ...failures], `${error}. Could not restore managed paths: ${failures.join(', ')}`);
+    }
+    throw error;
+  }
+
+  // The caller has committed. A cleanup failure must never trigger a rollback now.
+  for (const { backup } of undo) {
+    if (backup) {
+      await rm(backup, { recursive: true, force: true }).catch(() => console.error(`Could not remove backup: ${backup}`));
+    }
+  }
+  return result;
+}
+
+export function replacePath(source: string, dest: string): Promise<SyncResult> {
+  return withPathChanges(changes => changes.replace(source, dest));
+}
+
+async function stageAndReplace(
+  source: string, dest: string, install: (staging: string, dest: string) => Promise<void>
+): Promise<SyncResult> {
   let sourceStat;
   try {
     sourceStat = await fsStat(source);
@@ -27,8 +85,7 @@ export async function replacePath(source: string, dest: string): Promise<SyncRes
     } else {
       await copyFile(source, staging);
     }
-    await rm(dest, { recursive: true, force: true });
-    await fsRename(staging, dest);
+    await install(staging, dest);
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     throw error;

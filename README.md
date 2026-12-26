@@ -290,7 +290,7 @@ cc-switch --run or -- --resume              # arguments after -- go to claude
   parallel/<name>/            CLAUDE_CONFIG_DIR for --run (Claude Code's own data lives here too)
 ```
 
-Switching saves the live settings into the active profile, writes the target's settings, then updates `state.json`. Writes are atomic, symlinked `settings.json` files are updated in place, and a failed switch or create restores the previous profile. A hard kill (SIGKILL, power loss) mid-switch is not covered.
+Switching checks both settings files before saving the live settings into the active profile, writing the target's settings, and updating `state.json`. Symlinked `settings.json` files are updated in place. A failed switch or create restores the previous profile. Once a switch, create, or rename holds the lock, Ctrl-C lets it finish or roll back before exiting with status 130. A hard kill (SIGKILL, power loss) mid-switch is not covered.
 
 Claude Code reads `env` from `settings.json`, but variables exported in your shell can conflict, so cc-switch warns if `ANTHROPIC_*` or `CLAUDE_CODE_USE_*` are exported.
 

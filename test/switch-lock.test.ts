@@ -3,6 +3,18 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSandbox, type Sandbox } from './helpers.js';
 
+const reader = vi.hoisted(() => ({ waiting: undefined as (() => void) | undefined }));
+vi.mock('../src/core/registry.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/core/registry.js')>();
+  return {
+    ...actual,
+    withRegistryLock: (...args: Parameters<typeof actual.withRegistryLock>) => {
+      reader.waiting?.();
+      return actual.withRegistryLock(...args);
+    },
+  };
+});
+
 // Pause a switch at its most delicate point: the target's live files are written, state.json is not.
 const hook = vi.hoisted(() => ({ beforeStateUpdate: undefined as undefined | (() => Promise<void>) }));
 vi.mock('../src/state.js', async importOriginal => {
@@ -24,8 +36,12 @@ vi.mock('../src/keychain.js', async importOriginal => ({
   deleteKeychainLogin: async () => 'not-found' as const,
 }));
 
-const { createProfile, readProfileSnapshot, setProfileApiKey, switchProfile, withSwitchLock } = await import('../src/profiles.js');
+const {
+  createProfile, getProfileConnection, getProfileDetails, listProfiles, readProfileSnapshot,
+  renameProfile, setProfileApiKey, switchProfile, withSwitchLock,
+} = await import('../src/profiles.js');
 const { syncIsolated } = await import('../src/parallel.js');
+const { runCommandLine } = await import('../src/cli.js');
 const { readState } = await import('../src/state.js');
 const { getParallelDir, getSwitchLockPath } = await import('../src/paths.js');
 
@@ -59,6 +75,33 @@ const settleWithin = (promise: Promise<unknown>, ms: number) =>
   Promise.race([promise.then(() => undefined, () => undefined), new Promise(resolve => setTimeout(resolve, ms))]);
 
 describe('snapshots during a global switch', () => {
+  it.each([
+    ['list', async () => (await listProfiles()).find(p => p.name === 'a')?.summary.providerId, 'deepseek'],
+    ['details', async () => (await getProfileDetails('a')).summary.providerId, 'deepseek'],
+    ['connection', async () => (await getProfileConnection('a')).baseUrl, expect.stringContaining('deepseek')],
+    ['current', async () => {
+      const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      await runCommandLine(['--current', '--json']);
+      const { name, provider } = JSON.parse(output.mock.calls[0]![0]);
+      return `${name}:${provider}`;
+    }, 'b:zai'],
+  ] as const)('reads the correct provider for %s while state is pending', async (_label, read, expected) => {
+    await twoFullProfiles();
+    let result: Promise<string | undefined> | undefined;
+    hook.beforeStateUpdate = async () => {
+      // Release the writer once the read either finishes or queues for the lock.
+      const waiting = new Promise<void>(resolve => { reader.waiting = resolve; });
+      try {
+        result = read();
+        await Promise.race([result, waiting]);
+      } finally {
+        reader.waiting = undefined;
+      }
+    };
+    await switchProfile('b');
+    expect(await result).toEqual(expected);
+  });
+
   it('never return the target\'s live settings under the outgoing profile\'s name', async () => {
     await twoFullProfiles();
 
@@ -123,6 +166,32 @@ describe('snapshots during a global switch', () => {
 });
 
 describe('the switch lock', () => {
+  it.each([
+    ['switch', () => switchProfile('b'), 'b'],
+    ['create', () => createProfile('c'), 'c'],
+    ['rename', () => renameProfile('a', 'new'), 'new'],
+  ] as const)('defers SIGINT through the state commit and releases the lock on %s', async (_label, change, active) => {
+    await twoFullProfiles();
+    const previous = process.listeners('SIGINT');
+    const exitCode = process.exitCode;
+    hook.beforeStateUpdate = async () => {
+      // Deliver the interrupt only to this operation, never to the test runner.
+      const handlers = process.listeners('SIGINT').filter(handler => !previous.includes(handler));
+      expect(handlers).toHaveLength(1);
+      handlers[0]!('SIGINT');
+    };
+    try {
+      await change();
+      expect(process.exitCode).toBe(130);
+      expect((await readState()).activeProfile).toBe(active);
+      expect((await sandbox.readSettings()).env.ANTHROPIC_AUTH_TOKEN).toBe(active === 'b' ? B_KEY : A_KEY);
+      await expect(readFile(getSwitchLockPath())).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(process.listeners('SIGINT')).toEqual(previous);
+    } finally {
+      process.exitCode = exitCode;
+    }
+  });
+
   it('makes a snapshot wait until the holder is done, then releases cleanly', async () => {
     await twoFullProfiles();
     let released = false;

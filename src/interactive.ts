@@ -317,6 +317,7 @@ async function runCreateFlow(profiles: ProfileInfo[]): Promise<boolean> {
     throw error;
   }
   spin.stop(`Created profile "${name}" and made it active`);
+  if (process.exitCode === 130) return false;
   if (result.cleared.length > 0) {
     clack.log.info(`Removed ${result.cleared.join(', ')} from the Claude config directory (still saved in the previous profile)`);
   }

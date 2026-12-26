@@ -18,7 +18,7 @@ import {
 } from './paths.js';
 import { atomicWrite, ensurePrivateDir, isNotFound, readTextIfExists } from './fs-utils.js';
 import { withRegistryLock } from './core/registry.js';
-import { replacePath } from './core/sync.js';
+import { replacePath, withPathChanges, type PathChanges } from './core/sync.js';
 export { replacePath } from './core/sync.js';
 import { readState, updateState } from './state.js';
 import { assertValidProfileName, validateProfileName } from './validation.js';
@@ -58,16 +58,20 @@ async function readProfileMeta(profileName: string): Promise<ProfileMeta | null>
   let parsed: Partial<ProfileMeta>;
   try {
     parsed = JSON.parse(data) as Partial<ProfileMeta>;
+    if (!parsed || (parsed.type !== 'full' && parsed.type !== 'settings') ||
+        (parsed.type === 'full' && !Array.isArray(parsed.managedPaths)) ||
+        (parsed.managedPaths !== undefined && (!Array.isArray(parsed.managedPaths) ||
+          parsed.managedPaths.some(name => !VALID_MANAGED_PATH_NAMES.includes(name))))) {
+      throw new Error('Invalid profile metadata');
+    }
   } catch {
-    throw new Error(`Profile metadata for "${profileName}" is corrupt (profile.json). Delete and recreate the profile.`);
+    throw new Error(`Profile metadata for "${profileName}" is corrupt (profile.json). Check the profile before continuing.`);
   }
 
   return {
-    type: parsed.type === 'full' ? 'full' : 'settings',
+    type: parsed.type,
     version: typeof parsed.version === 'number' ? parsed.version : PROFILE_META_VERSION,
-    managedPaths: Array.isArray(parsed.managedPaths)
-      ? parsed.managedPaths.filter((p): p is string => typeof p === 'string')
-      : [],
+    managedPaths: parsed.managedPaths ?? [],
   };
 }
 
@@ -114,20 +118,20 @@ export function planManagedTransition(active: ProfileMeta | null, target: Profil
   return { load, clear, previouslyManaged };
 }
 
-async function applyManagedTransition(targetProfile: string, plan: ManagedTransitionPlan): Promise<void> {
+async function applyManagedTransition(targetProfile: string, plan: ManagedTransitionPlan, changes: PathChanges): Promise<void> {
   for (const name of plan.clear) {
     const claudePath = getClaudeManagedPath(name);
-    if (claudePath) await rm(claudePath, { recursive: true, force: true });
+    if (claudePath) await changes.clear(claudePath);
   }
 
   for (const name of plan.load) {
     const claudePath = getClaudeManagedPath(name);
     if (!claudePath) continue;
-    const result = await replacePath(getProfileManagedPath(targetProfile, name), claudePath);
+    const result = await changes.replace(getProfileManagedPath(targetProfile, name), claudePath);
     // The target has nothing stored for this path. If the outgoing profile owned it (and was just
     // mirrored), remove it so it does not leak into the target. Otherwise it is the user's own data.
     if (result === 'source-missing' && plan.previouslyManaged.has(name)) {
-      await rm(claudePath, { recursive: true, force: true });
+      await changes.clear(claudePath);
     }
   }
 }
@@ -143,6 +147,20 @@ async function applyManagedTransition(targetProfile: string, plan: ManagedTransi
  */
 export function withSwitchLock<T>(fn: () => Promise<T>): Promise<T> {
   return withRegistryLock(getSwitchLockPath(), fn);
+}
+
+// Ctrl-C can cancel a wait for the lock. Once inside, finish the commit or rollback
+// and release the lock before exiting with the usual interrupt status.
+async function withProfileChange<T>(fn: () => Promise<T>): Promise<T> {
+  const interrupt = () => { process.exitCode = 130; };
+  try {
+    return await withSwitchLock(() => {
+      process.on('SIGINT', interrupt);
+      return fn();
+    });
+  } finally {
+    process.off('SIGINT', interrupt);
+  }
 }
 
 // --- Helpers ---
@@ -193,15 +211,40 @@ async function summarizeSettingsText(text: string | undefined): Promise<Settings
   }
 }
 
-export async function getActiveProfileStatus(): Promise<ActiveProfileStatus> {
-  const state = await readState();
-  const exists = await profileExists(state.activeProfile);
-  return { name: state.activeProfile, exists };
+async function profileSummary(name: string, isActive: boolean): Promise<SettingsSummary> {
+  // Resolve the live path outside the catch so a misconfigured isolated session still fails.
+  const livePath = isActive ? getClaudeSettingsPath() : undefined;
+  try {
+    const live = livePath ? await readTextIfExists(livePath) : undefined;
+    return summarizeSettingsText(live ?? await readTextIfExists(getProfileSettings(name)));
+  } catch (error) {
+    if (!(error as NodeJS.ErrnoException).code) throw error;
+    return { models: {}, unreadable: true };
+  }
+}
+
+export async function getActiveProfileStatus(includeProvider = false): Promise<ActiveProfileStatus & { provider?: string }> {
+  return withSwitchLock(async () => {
+    const { activeProfile: name } = await readState();
+    const exists = await profileExists(name);
+    if (!includeProvider || !exists) return { name, exists };
+    return { name, exists, provider: (await profileSummary(name, true)).providerId };
+  });
+}
+
+export async function getProfileListing() {
+  return withSwitchLock(async () => {
+    const { activeProfile: name } = await readState();
+    const profiles = await listProfilesLocked(name);
+    return { status: { name, exists: profiles.some(p => p.isActive) }, profiles };
+  });
 }
 
 export async function listProfiles(): Promise<ProfileInfo[]> {
-  const state = await readState();
+  return (await getProfileListing()).profiles;
+}
 
+async function listProfilesLocked(activeProfile: string): Promise<ProfileInfo[]> {
   let entries;
   try {
     await ensurePrivateDir(getProfilesDir());
@@ -216,22 +259,18 @@ export async function listProfiles(): Promise<ProfileInfo[]> {
     if (!entry.isDirectory()) continue;
     // Anything that is not a valid profile name was not created by cc-switch (and could not be addressed).
     if (!validateProfileName(entry.name).valid) continue;
-    const isActive = entry.name === state.activeProfile;
+    const isActive = entry.name === activeProfile;
     let type: ProfileType = 'settings';
     try {
       type = await getProfileType(entry.name);
     } catch {
       // A corrupt profile.json should not hide every other profile from the list.
     }
-    // The active profile's live settings are authoritative; its stored copy only updates on switch.
-    const settingsText = isActive
-      ? (await readTextIfExists(getClaudeSettingsPath())) ?? (await readTextIfExists(getProfileSettings(entry.name)))
-      : await readTextIfExists(getProfileSettings(entry.name));
     profiles.push({
       name: entry.name,
       isActive,
       type,
-      summary: await summarizeSettingsText(settingsText),
+      summary: await profileSummary(entry.name, isActive),
     });
   }
 
@@ -247,25 +286,22 @@ export interface ProfileDetails extends ProfileInfo {
   settingsPath: string;
 }
 
-export async function getProfileDetails(profileName: string): Promise<ProfileDetails> {
-  await requireProfileOrActive(profileName);
-  const profiles = await listProfiles();
-  let info = profiles.find(profile => profile.name === profileName);
-  if (!info) {
-    // The active profile before its first mirror: only the live settings exist.
-    info = {
-      name: profileName,
-      isActive: true,
-      type: 'settings',
-      summary: await summarizeSettingsText(await readTextIfExists(getClaudeSettingsPath())),
+export async function getProfileDetails(profileName?: string): Promise<ProfileDetails> {
+  return withSwitchLock(async () => {
+    const { activeProfile } = await readState();
+    const name = profileName ?? activeProfile;
+    const isActive = name === activeProfile;
+    if (!isActive) await requireProfile(name);
+    const meta = await readProfileMeta(name);
+    return {
+      name,
+      isActive,
+      type: meta?.type ?? 'settings',
+      summary: await profileSummary(name, isActive),
+      managedPaths: managedPathsOf(meta),
+      settingsPath: isActive ? getClaudeSettingsPath() : getProfileSettings(name),
     };
-  }
-  const meta = await readProfileMeta(profileName);
-  return {
-    ...info,
-    managedPaths: managedPathsOf(meta),
-    settingsPath: info.isActive ? getClaudeSettingsPath() : getProfileSettings(profileName),
-  };
+  });
 }
 
 // --- Environment conflicts ---
@@ -304,11 +340,8 @@ export interface SwitchResult {
   warnings: string[];
 }
 
-async function mirrorActiveProfile(profileName: string): Promise<void> {
-  const currentSettings = await readFile(getClaudeSettingsPath(), 'utf-8');
+async function mirrorActiveProfile(profileName: string, currentSettings: string, meta: ProfileMeta | null): Promise<void> {
   await atomicWrite(getProfileSettings(profileName), currentSettings);
-
-  const meta = await readProfileMeta(profileName);
   const managed = managedPathsOf(meta);
   if (managed.length > 0) {
     await mirrorManagedPaths(profileName, managed);
@@ -318,7 +351,7 @@ async function mirrorActiveProfile(profileName: string): Promise<void> {
 export async function switchProfile(targetProfile: string): Promise<SwitchResult> {
   assertValidProfileName(targetProfile);
   await checkClaudeSettings();
-  return withSwitchLock(() => switchProfileLocked(targetProfile));
+  return withProfileChange(() => switchProfileLocked(targetProfile));
 }
 
 async function switchProfileLocked(targetProfile: string): Promise<SwitchResult> {
@@ -339,35 +372,36 @@ async function switchProfileLocked(targetProfile: string): Promise<SwitchResult>
     if (isNotFound(error)) throw new Error(`Profile "${targetProfile}" has no settings.json. It may be damaged; delete and recreate it.`);
     throw error;
   });
+  const summary = summarizeSettings(parseSettings(targetSettings, `Settings of "${targetProfile}"`));
   const targetMeta = await readProfileMeta(targetProfile);
   const activeMeta = await readProfileMeta(activeProfile);
 
   const outgoingSettings = await readFile(getClaudeSettingsPath(), 'utf-8');
+  parseSettings(outgoingSettings, '~/.claude/settings.json');
 
   // 1. Mirror: save the outgoing profile first so nothing is lost if we are interrupted later.
-  await mirrorActiveProfile(activeProfile);
+  await mirrorActiveProfile(activeProfile, outgoingSettings, activeMeta);
 
   // 2. Load the target settings, then its managed paths. If this fails half-way, put the outgoing
   //    profile back: otherwise the live files would belong to the target while state still names
   //    the outgoing profile, and the next mirror would overwrite the outgoing profile's saved copy.
   const plan = planManagedTransition(activeMeta, targetMeta);
+  await atomicWrite(getClaudeSettingsPath(), targetSettings);
   try {
-    await atomicWrite(getClaudeSettingsPath(), targetSettings);
-    await applyManagedTransition(targetProfile, plan);
+    await withPathChanges(async changes => {
+      await applyManagedTransition(targetProfile, plan, changes);
+      await updateState({ activeProfile: targetProfile });
+    });
   } catch (error) {
-    await atomicWrite(getClaudeSettingsPath(), outgoingSettings).catch(() => undefined);
-    await applyManagedTransition(activeProfile, planManagedTransition(targetMeta, activeMeta)).catch(() => undefined);
+    await atomicWrite(getClaudeSettingsPath(), outgoingSettings);
     throw error;
   }
-
-  // 3. Only now record the new active profile.
-  await updateState({ activeProfile: targetProfile });
 
   const warnings = findShellEnvConflicts();
   return {
     from: activeProfile,
     to: targetProfile,
-    summary: await summarizeSettingsText(targetSettings),
+    summary,
     cleared: plan.clear,
     warnings: warnings.length > 0
       ? [`Your shell exports ${warnings.join(', ')}, which can conflict with the profile. Unset them if Claude Code reaches the wrong endpoint.`]
@@ -408,7 +442,7 @@ export async function createProfile(
   options: CreateProfileOptions = {}
 ): Promise<CreateResult> {
   assertValidProfileName(profileName);
-  return withSwitchLock(() => createProfileLocked(profileName, options));
+  return withProfileChange(() => createProfileLocked(profileName, options));
 }
 
 async function createProfileLocked(profileName: string, options: CreateProfileOptions): Promise<CreateResult> {
@@ -451,7 +485,7 @@ async function createProfileLocked(profileName: string, options: CreateProfileOp
   const state = await readState();
   const activeMeta = await readProfileMeta(state.activeProfile);
   const newMeta: ProfileMeta | null = options.full ? { type: 'full', version: PROFILE_META_VERSION, managedPaths } : null;
-  await mirrorActiveProfile(state.activeProfile);
+  await mirrorActiveProfile(state.activeProfile, liveText, activeMeta);
   // Like a switch: paths the outgoing profile owned but the new one does not manage leave the Claude
   // directory (they stay saved in the outgoing profile), so later edits are not silently discarded.
   const plan = planManagedTransition(activeMeta, newMeta);
@@ -468,29 +502,21 @@ async function createProfileLocked(profileName: string, options: CreateProfileOp
     }
 
     if (selection) {
-      liveModified = true;
       await atomicWrite(getClaudeSettingsPath(), newSettings);
+      liveModified = true;
     }
 
-    for (const name of plan.clear) {
-      const claudePath = getClaudeManagedPath(name);
-      if (claudePath) await rm(claudePath, { recursive: true, force: true });
-    }
-
-    await updateState({ activeProfile: profileName });
+    await withPathChanges(async changes => {
+      for (const name of plan.clear) {
+        const claudePath = getClaudeManagedPath(name);
+        if (claudePath) await changes.clear(claudePath);
+      }
+      await updateState({ activeProfile: profileName });
+    });
   } catch (error) {
     // Roll back so a failed create never leaves a half-built profile or provider settings behind.
     await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
-    if (liveModified) await atomicWrite(getClaudeSettingsPath(), liveText).catch(() => undefined);
-    // Only the paths cleared above were changed in the Claude directory; put them back from the
-    // outgoing profile's store (just mirrored). Paths the new profile manages were only copied from
-    // the live directory, so they are the user's own files and must not be removed here.
-    for (const name of plan.clear) {
-      const claudePath = getClaudeManagedPath(name);
-      if (claudePath) {
-        await replacePath(getProfileManagedPath(state.activeProfile, name), claudePath).catch(() => undefined);
-      }
-    }
+    if (liveModified) await atomicWrite(getClaudeSettingsPath(), liveText);
     throw error;
   }
 
@@ -532,7 +558,7 @@ export async function renameProfile(oldName: string, newName: string): Promise<v
   }
 
   if (oldName === newName) return;
-  await withSwitchLock(() => renameProfileLocked(oldName, newName));
+  await withProfileChange(() => renameProfileLocked(oldName, newName));
 }
 
 async function renameProfileLocked(oldName: string, newName: string): Promise<void> {
@@ -549,9 +575,13 @@ async function renameProfileLocked(oldName: string, newName: string): Promise<vo
 
   await fsRename(getProfileDir(oldName), getProfileDir(newName));
 
-  const state = await readState();
-  if (oldName === state.activeProfile) {
-    await updateState({ activeProfile: newName });
+  if (oldName === currentState.activeProfile) {
+    try {
+      await updateState({ activeProfile: newName });
+    } catch (error) {
+      await fsRename(getProfileDir(newName), getProfileDir(oldName));
+      throw error;
+    }
   }
 }
 
@@ -697,7 +727,7 @@ export async function getProfileConnection(profileName: string): Promise<{
   models: SettingsSummary['models'];
   providerLabel?: string;
 }> {
-  const { text } = await loadProfileSettings(profileName);
+  const { text } = await withSwitchLock(() => loadProfileSettings(profileName));
   const settings = parseSettings(text, `Settings of "${profileName}"`);
   const env = readEnv(settings);
   const summary = summarizeSettings(settings);
