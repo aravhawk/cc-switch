@@ -309,6 +309,15 @@ describe('full profiles', () => {
 });
 
 describe('delete and rename', () => {
+  it('leaves ordinary files in the profile store alone', async () => {
+    const dir = join(sandbox.homeDir, 'profiles');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'notes'), 'personal');
+    await expect(renameProfile('notes', 'other')).rejects.toThrow(/does not exist/);
+    await expect(deleteProfile('notes')).rejects.toThrow(/does not exist/);
+    expect(await readFile(join(dir, 'notes'), 'utf8')).toBe('personal');
+  });
+
   it('refuses to delete the active profile and deletes others', async () => {
     await createProfile('a');
     await createProfile('b');

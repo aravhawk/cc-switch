@@ -11,10 +11,10 @@ import {
   getProfileConnection,
   getProfileDetails,
   getProfileListing,
-  profileExists,
   refreshProfileFromTemplate,
   renameProfile,
   setProfileApiKey,
+  storedProfileNames,
   switchProfile,
 } from './profiles.js';
 import { DEFAULT_MANAGED_PATHS, VALID_MANAGED_PATH_NAMES } from './paths.js';
@@ -584,7 +584,7 @@ async function runAction(action: Action, opts: CliOptions, passthrough: string[]
 export async function runCommandLine(argv: string[]): Promise<boolean> {
   if (argv.length === 0) return false;
   // Preserve the shorthand for an existing Claude profile named "codex".
-  if (argv[0] === 'codex' && (argv.length > 1 || !(await profileExists('codex')))) {
+  if (argv[0] === 'codex' && (argv.length > 1 || !(await storedProfileNames()).has('codex'))) {
     const { codexCommand } = await import('./codex/cli.js');
     await codexCommand(argv.slice(1));
     return true;

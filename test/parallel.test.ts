@@ -343,6 +343,15 @@ describe('re-syncing an existing isolated directory', () => {
     expect(results.map(r => r.name)).toEqual(['glm']);
     expect(skipped).toEqual(['ds']);
   });
+
+  it('skips an orphan even when a differently cased profile now exists', async () => {
+    await createProfile('Work');
+    await syncIsolated('Work');
+    await switchProfile('default');
+    await deleteProfile('Work');
+    await createProfile('work');
+    expect((await syncAllIsolated()).skipped).toEqual(['Work']);
+  });
 });
 
 describe('isolation between concurrent profiles', () => {
