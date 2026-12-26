@@ -30,12 +30,13 @@ import {
   symlink,
   unlink,
 } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, toNamespacedPath } from 'node:path';
 import { atomicWrite, isNotFound, PRIVATE_DIR_MODE, readTextIfExists } from './fs-utils.js';
 import { deleteKeychainLogin, type KeychainRemoval } from './keychain.js';
 import { withFileLock } from './lock.js';
 import {
   AVAILABLE_MANAGED_PATHS,
+  getCcSwitchDir,
   getClaudeDir,
   getClaudeManagedPath,
   getParallelDir,
@@ -74,6 +75,8 @@ interface Marker {
   managed: Record<string, string>;
   /** Paths linked to the main config */
   shared: string[];
+  /** Original destinations distinguish a relocated main config from a user-replaced link. */
+  sharedTargets: Record<string, string>;
 }
 
 export type SettingsSyncOutcome = 'created' | 'updated' | 'unchanged' | 'merged' | 'replaced-invalid';
@@ -124,6 +127,7 @@ async function readMarker(dir: string): Promise<Marker | undefined> {
       // Unknown (older bookkeeping): assume the session changed something, which only ever keeps data.
       sessionOverrides: typeof parsed.sessionOverrides === 'boolean' ? parsed.sessionOverrides : true,
       managed: parsed.managed && typeof parsed.managed === 'object' ? { ...parsed.managed } as Record<string, string> : {},
+      sharedTargets: parsed.sharedTargets && typeof parsed.sharedTargets === 'object' ? parsed.sharedTargets : {},
       shared: Array.isArray(parsed.shared) ? parsed.shared.filter((s): s is string => typeof s === 'string') : [],
     };
   } catch {
@@ -147,8 +151,12 @@ function describeFsError(error: unknown, dir: string): Error {
 
 async function ensureIsolatedDir(dir: string): Promise<void> {
   try {
-    await mkdir(getParallelRoot(), { recursive: true, mode: PRIVATE_DIR_MODE });
-    await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+    // atomicWrite follows dotfile links. In a parallel profile that could replace the live config.
+    const paths = [dir, join(dir, 'settings.json'), join(dir, MARKER_FILE)];
+    const entries = await Promise.all(paths.map(lstatOrUndefined));
+    const link = paths.find((_, index) => entries[index]?.isSymbolicLink());
+    if (link) throw new Error(`Cannot sync through a symbolic link at ${link}. Move the link aside and retry.`);
+    if (!entries[0]?.isDirectory()) await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
     // mkdir does not change existing directories, and umask can widen new ones on some systems.
     await chmod(getParallelRoot(), PRIVATE_DIR_MODE);
     await chmod(dir, PRIVATE_DIR_MODE);
@@ -162,7 +170,8 @@ async function ensureIsolatedDir(dir: string): Promise<void> {
  * sync racing a clean). Different profiles never share this lock.
  */
 async function withDirLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-  const lockPath = join(dir, LOCK_FILE);
+  // A purge removes the entire directory. Its lock must survive until login removal finishes.
+  const lockPath = dir + LOCK_FILE;
   let acquired = false;
   try {
     return await withFileLock(
@@ -187,6 +196,19 @@ async function withDirLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
 async function linkShared(target: string, linkPath: string, isDirectory: boolean): Promise<void> {
   // Junctions need no special privilege on Windows; elsewhere the type is ignored.
   await symlink(target, linkPath, isDirectory ? 'junction' : 'file');
+}
+
+function pointsAt(link: string, target: string): boolean {
+  // Windows junctions may be read back with the extended path prefix.
+  return link === target || link === toNamespacedPath(target);
+}
+
+async function ownedLinkTarget(path: string, name: string, marker?: Marker): Promise<string | undefined> {
+  if (!marker?.shared.includes(name)) return undefined;
+  // Older markers only recorded the name. Only claim a link to the current main config.
+  const previous = marker.sharedTargets[name] ?? resolve(getClaudeManagedPath(name)!);
+  if (typeof previous !== 'string') return undefined;
+  return pointsAt(await readlink(path), previous) ? previous : undefined;
 }
 
 // --- Sync ---
@@ -250,9 +272,8 @@ export async function syncIsolated(profileName: string, options: SyncOptions = {
 async function syncFromSnapshot(snapshot: ProfileSnapshot, force: boolean): Promise<SyncResult> {
   const profileName = snapshot.name;
   const dir = getParallelDir(profileName);
-  await ensureIsolatedDir(dir);
-
   return withDirLock(dir, async () => {
+    await ensureIsolatedDir(dir);
     const marker = await readMarker(dir);
     const result: SyncResult = { name: profileName, dir, settings: 'unchanged', copied: [], linked: [], kept: [], warnings: [] };
     const nextMarker: Marker = {
@@ -263,6 +284,7 @@ async function syncFromSnapshot(snapshot: ProfileSnapshot, force: boolean): Prom
       sessionOverrides: false,
       managed: {},
       shared: [],
+      sharedTargets: {},
     };
 
     try {
@@ -275,7 +297,7 @@ async function syncFromSnapshot(snapshot: ProfileSnapshot, force: boolean): Prom
       for (const entry of AVAILABLE_MANAGED_PATHS) {
         const isolatedPath = join(dir, entry.relativePath);
         const current = await lstatOrUndefined(isolatedPath);
-        const ownLink = Boolean(current?.isSymbolicLink() && marker?.shared.includes(entry.name));
+        const ownLink = current?.isSymbolicLink() ? await ownedLinkTarget(isolatedPath, entry.name, marker) : undefined;
         const ownCopyHash = marker?.managed[entry.name];
         const source = snapshot.managedSources[entry.name];
 
@@ -327,9 +349,9 @@ async function syncFromSnapshot(snapshot: ProfileSnapshot, force: boolean): Prom
           await rm(isolatedPath, { recursive: true, force: true });
         } else if (current) {
           if (!ownLink) continue; // A link the user made: theirs.
-          const pointsAtTarget = (await readlink(isolatedPath)) === sharedTarget;
-          if (pointsAtTarget && targetInfo) {
+          if (ownLink === sharedTarget && targetInfo) {
             nextMarker.shared.push(entry.name);
+            nextMarker.sharedTargets[entry.name] = sharedTarget;
             continue;
           }
           await unlink(isolatedPath);
@@ -339,6 +361,7 @@ async function syncFromSnapshot(snapshot: ProfileSnapshot, force: boolean): Prom
         try {
           await linkShared(sharedTarget, isolatedPath, targetInfo.isDirectory());
           nextMarker.shared.push(entry.name);
+          nextMarker.sharedTargets[entry.name] = sharedTarget;
           result.linked.push(entry.name);
         } catch (error) {
           if (errorCode(error) !== 'EPERM' && errorCode(error) !== 'EACCES') throw error;
@@ -352,6 +375,7 @@ async function syncFromSnapshot(snapshot: ProfileSnapshot, force: boolean): Prom
         settingsHash: nextMarker.settingsHash || marker?.settingsHash || '',
         sessionOverrides: nextMarker.settingsHash ? nextMarker.sessionOverrides : (marker?.sessionOverrides ?? true),
         managed: { ...marker?.managed, ...nextMarker.managed },
+        sharedTargets: { ...marker?.sharedTargets, ...nextMarker.sharedTargets },
         shared: [...new Set([...(marker?.shared ?? []), ...nextMarker.shared])],
       }).catch(() => undefined);
       throw describeFsError(error, dir);
@@ -386,8 +410,10 @@ export async function syncAllIsolated(options: SyncOptions = {}): Promise<{ resu
 
 /** Variables that point a Claude Code process at a profile's isolated directory. Contains no secret. */
 export function isolatedEnvVars(profileName: string): Record<string, string> {
+  const home = getCcSwitchDir();
   return {
     CLAUDE_CONFIG_DIR: getParallelDir(profileName),
+    ...(!isAbsolute(home) && { CC_SWITCH_HOME: resolve(home) }),
     [OUTER_CONFIG_DIR_ENV]: resolve(getClaudeDir()),
     [PROFILE_ENV]: profileName,
   };
@@ -507,20 +533,20 @@ export interface CleanOptions {
 export async function cleanIsolated(profileName: string, options: CleanOptions = {}): Promise<CleanResult> {
   assertValidProfileName(profileName);
   const dir = getParallelDir(profileName);
-  const info = await lstatOrUndefined(dir);
-  if (!info?.isDirectory()) throw new Error(`Profile "${profileName}" has no isolated directory`);
+  return withDirLock(dir, async () => {
+    const info = await lstatOrUndefined(dir);
+    if (!info?.isDirectory()) throw new Error(`Profile "${profileName}" has no isolated directory`);
 
-  if (options.purge) {
-    // fs.rm does not follow symbolic links or junctions, so shared paths in the main config are safe.
-    await rm(dir, { recursive: true, force: true }).catch(error => {
-      throw describeFsError(error, dir);
-    });
-    const keychain = await deleteKeychainLogin(dir);
-    return { name: profileName, dir, purged: true, removed: [], kept: [], dirRemoved: true, keychain };
-  }
+    if (options.purge) {
+      // fs.rm does not follow symbolic links or junctions, so shared paths in the main config are safe.
+      await rm(dir, { recursive: true, force: true }).catch(error => {
+        throw describeFsError(error, dir);
+      });
+      const keychain = await deleteKeychainLogin(dir);
+      return { name: profileName, dir, purged: true, removed: [], kept: [], dirRemoved: true, keychain };
+    }
 
-  const result: CleanResult = { name: profileName, dir, purged: false, removed: [], kept: [], dirRemoved: false };
-  await withDirLock(dir, async () => {
+    const result: CleanResult = { name: profileName, dir, purged: false, removed: [], kept: [], dirRemoved: false };
     const marker = await readMarker(dir);
     try {
       if ((await lstatOrUndefined(join(dir, 'settings.json'))) !== undefined) {
@@ -532,7 +558,7 @@ export async function cleanIsolated(profileName: string, options: CleanOptions =
         const current = await lstatOrUndefined(path);
         if (!current) continue;
         if (current.isSymbolicLink()) {
-          if (marker?.shared.includes(entry.name)) {
+          if (await ownedLinkTarget(path, entry.name, marker)) {
             await unlink(path);
             result.removed.push(entry.relativePath);
           }
@@ -548,14 +574,13 @@ export async function cleanIsolated(profileName: string, options: CleanOptions =
     } catch (error) {
       throw describeFsError(error, dir);
     }
-  });
 
-  const remaining = (await readdir(dir)).filter(name => name !== LOCK_FILE);
-  result.kept = remaining.sort();
-  if (remaining.length === 0) {
-    await rmdir(dir).then(() => {
-      result.dirRemoved = true;
-    }, () => undefined);
-  }
-  return result;
+    result.kept = (await readdir(dir)).sort();
+    if (result.kept.length === 0) {
+      await rmdir(dir).then(() => {
+        result.dirRemoved = true;
+      }, () => undefined);
+    }
+    return result;
+  });
 }
