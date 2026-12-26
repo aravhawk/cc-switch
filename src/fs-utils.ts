@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, open, realpath, rename, rm, readFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, realpath, rename, rm, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 export const PRIVATE_FILE_MODE = 0o600;
@@ -7,6 +7,21 @@ export const PRIVATE_DIR_MODE = 0o700;
 
 export function isNotFound(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+// Both readFile and realpath report ENOENT for a dangling link. Treating it as
+// absent can reset the active profile on read or replace the link on write.
+async function confirmMissing(path: string, error: unknown): Promise<void> {
+  if (!isNotFound(error)) throw error;
+  let entry;
+  try {
+    entry = await lstat(path);
+  } catch (statError) {
+    if (isNotFound(statError)) return;
+    throw statError;
+  }
+  if (entry.isSymbolicLink()) throw new Error(`Broken symlink at ${path}. Restore its target and retry.`);
+  throw error;
 }
 
 /**
@@ -17,8 +32,8 @@ async function resolveWriteTarget(path: string): Promise<string> {
   try {
     return await realpath(path);
   } catch (error) {
-    if (isNotFound(error)) return path;
-    throw error;
+    await confirmMissing(path, error);
+    return path;
   }
 }
 
@@ -57,8 +72,8 @@ export async function readTextIfExists(path: string): Promise<string | undefined
   try {
     return await readFile(path, 'utf-8');
   } catch (error) {
-    if (isNotFound(error)) return undefined;
-    throw error;
+    await confirmMissing(path, error);
+    return undefined;
   }
 }
 
