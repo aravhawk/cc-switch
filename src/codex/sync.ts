@@ -78,6 +78,8 @@ function setting(doc: Document, key: string): Setting {
 
 function update(doc: Document, key: string, value: Setting): Document {
   if (!key.startsWith(serverPrefix)) return doc.set(key, value as Value | undefined);
+  // Only write standalone tables that server() can read back and clean.
+  if (doc.fields.has('mcp_servers')) throw new Error('Expected a standalone MCP table.');
   for (const field of serverFields) doc = doc.set(key + '.' + field, (value as Server | undefined)?.[field]);
   if (value === undefined) {
     const table = doc.tables.get(key);

@@ -95,6 +95,14 @@ it('adds, updates and cleans shared flags alongside local inline features', asyn
   expect(await readFile(config, 'utf8')).toMatch(/^features = \{ +local=true *\} # keep\r\n$/);
 });
 
+it('refuses to sync a standalone server into an inline MCP map', async () => {
+  const local = 'mcp_servers = {}\n';
+  await writeFile(config, local);
+  await writeFile(source, '[mcp_servers.docs]\ncommand="docs"\n');
+  await expect(syncAccount(target, { mcp: 'docs' })).rejects.toThrow(/standalone MCP/);
+  expect(await readFile(config, 'utf8')).toBe(local);
+});
+
 it('rejects non-standalone shared MCP definitions without removing the previous server', async () => {
   await writeFile(source, '[mcp_servers.docs]\ncommand="docs"\n');
   await syncAccount(target, { mcp: 'docs' });
