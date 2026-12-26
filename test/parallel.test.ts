@@ -203,6 +203,17 @@ describe('materializing an isolated directory', () => {
 });
 
 describe('re-syncing an existing isolated directory', () => {
+  it('still picks up profile updates after a session only reorders env keys', async () => {
+    await sandbox.writeSettings({ env: { A: '1', B: '2' } });
+    const { dir } = await syncIsolated('default');
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ env: { B: '2', A: '1' } }));
+    await syncIsolated('default');
+
+    await sandbox.writeSettings({ env: { A: 'updated', B: '2' } });
+    await syncIsolated('default');
+    expect((await isolatedSettings('default')).env.A).toBe('updated');
+  });
+
   it('picks up profile updates when the copy was not changed in the session', async () => {
     await threeProfiles();
     await syncIsolated('glm');
