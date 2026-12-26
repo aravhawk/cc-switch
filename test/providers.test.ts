@@ -26,6 +26,16 @@ describe('provider catalog', () => {
     }
   });
 
+  it('uses Step 5 for every model role on both Step Plan endpoints', () => {
+    for (const endpoint of ['step-plan', 'step-plan-china']) {
+      const { application } = resolveSelection({ template: 'stepfun', endpoint });
+      expect(application.models).toEqual({
+        main: 'step-5', opus: 'step-5', sonnet: 'step-5',
+        haiku: 'step-5', fable: 'step-5', subagent: 'step-5',
+      });
+    }
+  });
+
   it('uses well-formed base URLs without a /v1 suffix or credentials', () => {
     for (const { provider, endpoint } of allEndpoints) {
       if (provider.auth === 'native' && !endpoint.baseUrl) continue;

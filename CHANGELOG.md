@@ -1,8 +1,20 @@
 # Changelog
 
-## Unreleased
+## 5.0.0 (2026-12-26)
 
 **Breaking:** cc-switch now requires Node.js 26 or newer.
+
+### Fixed
+- Failed or interrupted profile changes restore live files and profile state. Cancelled creation no longer reports success.
+- Concurrent operations recover stale locks without losing updates or releasing another process's lock.
+- Codex preserves inline TOML settings and local edits across interrupted syncs. Launch checks distinguish profile and config flags from prompts.
+- Provider detection respects hand-edited cloud settings and case-sensitive URL paths. Connection tests reject login pages and error responses even when the server returns HTTP 200.
+- The StepFun template defaults to `step-5` after Step Plan retired `step-5-preview`. Updated the Docker Model Runner documentation link.
+
+### Security
+- Protect the active profile from names that differ only in case, and stop writes when state or saved settings point to missing files.
+- Keep parallel sync and cleanup isolated from the main Claude configuration, including when directories are linked.
+- Reject empty API key sources and invalid endpoint overrides instead of silently using a different credential or endpoint.
 
 ## 4.2.0
 

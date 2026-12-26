@@ -246,7 +246,7 @@ const LOCAL_PROVIDERS: Provider[] = [
     requiresModel: true,
     modelExample: 'ai/devstral-small-2',
     endpoints: [{ id: 'local', label: 'Local server (TCP 12434)', baseUrl: 'http://localhost:12434' }],
-    docsUrl: 'https://docs.docker.com/guides/claude-code-model-runner/',
+    docsUrl: 'https://docs.docker.com/ai/model-runner/ide-integrations/#claude-code',
     notes: ['Enable host-side TCP support: docker desktop enable model-runner --tcp 12434'],
   },
 ];
@@ -718,7 +718,7 @@ const LAB_PROVIDERS: Provider[] = [
   {
     id: 'stepfun',
     label: 'StepFun',
-    description: 'Step 5 Preview with 1M context, via the Step Plan or the standard API',
+    description: 'Step 5 with 1M context, via the Step Plan or the standard API',
     category: 'lab',
     aliases: ['step'],
     auth: 'token',
@@ -728,12 +728,12 @@ const LAB_PROVIDERS: Provider[] = [
       { id: 'api', label: 'Standard API, international', baseUrl: 'https://api.stepfun.ai', keyUrl: 'https://platform.stepfun.ai/interface-key' },
     ],
     models: {
-      main: 'step-5-preview',
-      opus: 'step-5-preview',
-      sonnet: 'step-5-preview',
-      haiku: 'step-5-preview',
-      fable: 'step-5-preview',
-      subagent: 'step-5-preview',
+      main: 'step-5',
+      opus: 'step-5',
+      sonnet: 'step-5',
+      haiku: 'step-5',
+      fable: 'step-5',
+      subagent: 'step-5',
     },
     env: {
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1000000',
