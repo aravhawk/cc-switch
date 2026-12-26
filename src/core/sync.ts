@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFile, cp, lstat, mkdir, readdir, readFile, readlink, rename as fsRename, rm, stat as fsStat } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename as fsRename, rm, stat as fsStat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isNotFound } from '../fs-utils.js';
 
@@ -71,10 +71,23 @@ async function stageAndReplace(
 ): Promise<SyncResult> {
   let sourceStat;
   try {
-    sourceStat = await fsStat(source);
+    sourceStat = await lstat(source);
   } catch (error) {
     if (isNotFound(error)) return 'source-missing';
     throw error;
+  }
+
+  // Snapshot the managed root itself, keeping links inside the tree verbatim.
+  // A dangling root must not count as absent: the caller could clear it.
+  if (sourceStat.isSymbolicLink()) {
+    const link = source;
+    try {
+      source = await realpath(link);
+      sourceStat = await fsStat(source);
+    } catch (error) {
+      if (isNotFound(error)) throw new Error(`Broken symlink at ${link}. Restore its target and retry.`);
+      throw error;
+    }
   }
 
   await mkdir(dirname(dest), { recursive: true });

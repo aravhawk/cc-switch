@@ -248,6 +248,8 @@ Choices: `CLAUDE.md`, `agents`, `skills`, `rules`, `commands`, `output-styles`, 
 
 When you switch, the outgoing profile's files are saved first. Files the next profile doesn't manage but the previous one did are removed from `~/.claude` (they stay in the old profile, and cc-switch tells you). Files no profile manages are never touched.
 
+If a managed path such as `skills` is a symlink, cc-switch copies its target and restores a regular file or directory when you switch back. Links inside a managed directory stay links. A broken link at the managed path stops the switch so you can restore its target.
+
 ## Parallel profiles
 
 `cc-switch <name>` changes the one active profile for every Claude Code window. To use several profiles at the same time, start each with `--run`. It runs Claude Code with [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) set to a directory of its own (`~/.cc-switch/parallel/<name>`), so each window has its own settings, login, session history and projects. The active profile, `~/.claude` and `state.json` are not touched.

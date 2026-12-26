@@ -241,6 +241,19 @@ describe('full profiles', () => {
     await writeFile(join(sandbox.claudeDir, 'CLAUDE.md'), 'work instructions');
   }
 
+  it('keeps a broken managed link in place when switching away', async () => {
+    await createProfile('work', { full: true, managedPaths: ['skills'] });
+    const link = join(sandbox.claudeDir, 'skills');
+    const source = join(sandbox.claudeDir, 'my-skills');
+    await mkdir(source);
+    await symlink(source, link, 'junction');
+    await rename(source, source + '-offline');
+
+    await expect(switchProfile('default')).rejects.toThrow(/broken symlink/i);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect((await readState()).activeProfile).toBe('work');
+  });
+
   it('swaps managed paths with the profile', async () => {
     await seed();
     await createProfile('work', { full: true, managedPaths: ['CLAUDE.md', 'skills'] });
