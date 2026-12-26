@@ -1,5 +1,6 @@
 import {
   access,
+  mkdir,
   readdir,
   readFile,
   rename as fsRename,
@@ -16,7 +17,7 @@ import {
   getSwitchLockPath,
   VALID_MANAGED_PATH_NAMES,
 } from './paths.js';
-import { atomicWrite, ensurePrivateDir, isNotFound, readTextIfExists } from './fs-utils.js';
+import { atomicWrite, ensurePrivateDir, isNotFound, PRIVATE_DIR_MODE, readTextIfExists } from './fs-utils.js';
 import { withRegistryLock } from './core/registry.js';
 import { replacePath, withPathChanges, type PathChanges } from './core/sync.js';
 export { replacePath } from './core/sync.js';
@@ -184,22 +185,24 @@ async function profileExists(profileName: string): Promise<boolean> {
   }
 }
 
-async function requireProfile(profileName: string): Promise<void> {
+async function requireProfile(profileName: string, activeProfile?: string): Promise<void> {
   assertValidProfileName(profileName);
-  if (!(await profileExists(profileName))) {
-    throw new Error(`Profile "${profileName}" does not exist`);
+  // State and listings use the stored spelling. On case-insensitive volumes,
+  // access("work") alone would also let us delete or reload an active "Work".
+  let names: string[] = [];
+  try {
+    names = await readdir(getProfilesDir());
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
   }
-}
+  if (!names.includes(profileName)) throw new Error(`Profile "${profileName}" does not exist`);
 
-/**
- * Like requireProfile, but the active profile always counts, even before it has a stored copy
- * (a fresh install's implicit "default"): its live settings.json is authoritative.
- */
-async function requireProfileOrActive(profileName: string): Promise<void> {
-  assertValidProfileName(profileName);
-  if (await profileExists(profileName)) return;
-  if ((await readState()).activeProfile === profileName) return;
-  throw new Error(`Profile "${profileName}" does not exist`);
+  // Older switches could record the alias in state.json. Protect that directory
+  // too, without treating two distinct profiles on a case-sensitive disk as one.
+  if (activeProfile && profileName.toLowerCase() === activeProfile.toLowerCase() &&
+      !names.includes(activeProfile) && await profileExists(activeProfile)) {
+    throw new Error(`"${profileName}" is active as "${activeProfile}". Switch to another profile first.`);
+  }
 }
 
 async function summarizeSettingsText(text: string | undefined): Promise<SettingsSummary> {
@@ -291,7 +294,7 @@ export async function getProfileDetails(profileName?: string): Promise<ProfileDe
     const { activeProfile } = await readState();
     const name = profileName ?? activeProfile;
     const isActive = name === activeProfile;
-    if (!isActive) await requireProfile(name);
+    if (!isActive) await requireProfile(name, activeProfile);
     const meta = await readProfileMeta(name);
     return {
       name,
@@ -355,13 +358,9 @@ export async function switchProfile(targetProfile: string): Promise<SwitchResult
 }
 
 async function switchProfileLocked(targetProfile: string): Promise<SwitchResult> {
-
-  if (!(await profileExists(targetProfile))) {
-    throw new Error(`Profile "${targetProfile}" does not exist`);
-  }
-
   const state = await readState();
   const activeProfile = state.activeProfile;
+  await requireProfile(targetProfile, activeProfile);
 
   if (targetProfile === activeProfile) {
     throw new Error(`Profile "${targetProfile}" is already active`);
@@ -491,9 +490,18 @@ async function createProfileLocked(profileName: string, options: CreateProfileOp
   const plan = planManagedTransition(activeMeta, newMeta);
 
   const profileDir = getProfileDir(profileName);
+  // The first mirror may just have created "default" under a case alias.
+  // Only roll back a directory we created ourselves.
+  try {
+    await mkdir(profileDir, { mode: PRIVATE_DIR_MODE });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(`Profile "${profileName}" already exists`);
+    }
+    throw error;
+  }
   let liveModified = false;
   try {
-    await ensurePrivateDir(profileDir);
     await atomicWrite(getProfileSettings(profileName), newSettings);
 
     if (options.full) {
@@ -534,14 +542,13 @@ async function createProfileLocked(profileName: string, options: CreateProfileOp
 // --- Delete / rename ---
 
 export async function deleteProfile(profileName: string): Promise<void> {
-  await requireProfile(profileName);
+  assertValidProfileName(profileName);
   await withSwitchLock(() => deleteProfileLocked(profileName));
 }
 
 async function deleteProfileLocked(profileName: string): Promise<void> {
-  await requireProfile(profileName);
-
   const state = await readState();
+  await requireProfile(profileName, state.activeProfile);
   if (profileName === state.activeProfile) {
     throw new Error(`Cannot delete active profile "${profileName}". Switch to another profile first.`);
   }
@@ -553,35 +560,33 @@ export async function renameProfile(oldName: string, newName: string): Promise<v
   assertValidProfileName(oldName, 'Invalid old profile name');
   assertValidProfileName(newName, 'Invalid new profile name');
 
-  if (!(await profileExists(oldName))) {
-    throw new Error(`Profile "${oldName}" does not exist`);
-  }
-
-  if (oldName === newName) return;
+  if (oldName === newName) return requireProfile(oldName);
   await withProfileChange(() => renameProfileLocked(oldName, newName));
 }
 
 async function renameProfileLocked(oldName: string, newName: string): Promise<void> {
-  if (!(await profileExists(oldName))) {
-    throw new Error(`Profile "${oldName}" does not exist`);
-  }
+  const currentState = await readState();
+  await requireProfile(oldName, currentState.activeProfile);
   if (await profileExists(newName)) {
     throw new Error(`Profile "${newName}" already exists`);
   }
-  const currentState = await readState();
   if (newName === currentState.activeProfile) {
     throw new Error(`"${newName}" is the name of the currently active profile. Choose another name.`);
   }
 
   await fsRename(getProfileDir(oldName), getProfileDir(newName));
 
-  if (oldName === currentState.activeProfile) {
-    try {
+  try {
+    if (oldName === currentState.activeProfile) {
       await updateState({ activeProfile: newName });
-    } catch (error) {
-      await fsRename(getProfileDir(newName), getProfileDir(oldName));
-      throw error;
+    } else if (newName.toLowerCase() === currentState.activeProfile.toLowerCase() &&
+               await profileExists(currentState.activeProfile)) {
+      // A previously missing active directory now resolves to the renamed profile.
+      throw new Error(`"${newName}" is the name of the currently active profile. Choose another name.`);
     }
+  } catch (error) {
+    await fsRename(getProfileDir(newName), getProfileDir(oldName));
+    throw error;
   }
 }
 
@@ -592,13 +597,14 @@ async function renameProfileLocked(oldName: string, newName: string): Promise<vo
  * copy only refreshes on switch.
  */
 async function loadProfileSettings(profileName: string): Promise<{ text: string; isActive: boolean }> {
-  await requireProfileOrActive(profileName);
   const state = await readState();
   const isActive = state.activeProfile === profileName;
   if (isActive) {
+    // The implicit default has live settings even before its first mirror.
     await checkClaudeSettings();
     return { text: await readFile(getClaudeSettingsPath(), 'utf-8'), isActive };
   }
+  await requireProfile(profileName, state.activeProfile);
   const text = await readTextIfExists(getProfileSettings(profileName));
   if (text === undefined) {
     throw new Error(`Profile "${profileName}" has no settings.json. It may be damaged; delete and recreate it.`);
