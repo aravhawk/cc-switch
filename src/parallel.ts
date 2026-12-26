@@ -43,7 +43,7 @@ import {
   getParallelRoot,
   OUTER_CONFIG_DIR_ENV,
 } from './paths.js';
-import { findShellEnvConflicts, profileExists, withProfileSnapshot, type ProfileSnapshot } from './profiles.js';
+import { findShellEnvConflicts, storedProfileNames, withProfileSnapshot, type ProfileSnapshot } from './profiles.js';
 import { overlayProviderSettings, parseSettings, serializeSettings } from './settings.js';
 import { readState } from './state.js';
 import { assertValidProfileName, validateProfileName } from './validation.js';
@@ -468,18 +468,24 @@ async function nonEmptyDir(path: string): Promise<boolean> {
   }
 }
 
-export async function inspectIsolated(profileName: string): Promise<IsolatedInfo | undefined> {
+async function availableProfiles(): Promise<Set<string>> {
+  const names = await storedProfileNames();
+  // The active profile can be used before its first mirror.
+  names.add((await readState()).activeProfile);
+  return names;
+}
+
+export async function inspectIsolated(profileName: string, profiles?: ReadonlySet<string>): Promise<IsolatedInfo | undefined> {
   assertValidProfileName(profileName);
   const dir = getParallelDir(profileName);
   const info = await lstatOrUndefined(dir);
   if (!info?.isDirectory()) return undefined;
   const marker = await readMarker(dir);
   const settings = await readTextIfExists(join(dir, 'settings.json'));
-  const state = await readState();
   return {
     name: profileName,
     dir,
-    profileExists: (await profileExists(profileName)) || state.activeProfile === profileName,
+    profileExists: (profiles ?? await availableProfiles()).has(profileName),
     syncedAt: marker?.syncedAt || undefined,
     settingsChanged: settings !== undefined && marker !== undefined && sha256(settings) !== marker.settingsHash,
     hasSessions: (await nonEmptyDir(join(dir, 'projects'))) || (await lstatOrUndefined(join(dir, 'history.jsonl'))) !== undefined,
@@ -495,10 +501,11 @@ export async function listIsolated(): Promise<IsolatedInfo[]> {
     if (isNotFound(error)) return [];
     throw error;
   }
+  const profiles = await availableProfiles();
   const result: IsolatedInfo[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !validateProfileName(entry.name).valid) continue;
-    const info = await inspectIsolated(entry.name);
+    const info = await inspectIsolated(entry.name, profiles);
     if (info) result.push(info);
   }
   return result.sort((a, b) => a.name.localeCompare(b.name));

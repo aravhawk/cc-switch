@@ -1,5 +1,6 @@
 import {
   access,
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -176,31 +177,38 @@ export async function checkClaudeSettings(): Promise<void> {
   }
 }
 
-async function profileExists(profileName: string): Promise<boolean> {
+// A name can be occupied even when it is not a profile (a file or a case alias).
+async function profileEntry(profileName: string) {
   try {
-    await access(getProfileDir(profileName));
-    return true;
-  } catch {
-    return false;
+    return await lstat(getProfileDir(profileName));
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
   }
+}
+
+/** Only exact directory names shown by --list can be addressed as stored profiles. */
+export async function storedProfileNames(): Promise<Set<string>> {
+  const names = new Set<string>();
+  try {
+    for (const entry of await readdir(getProfilesDir(), { withFileTypes: true })) {
+      if (entry.isDirectory() && validateProfileName(entry.name).valid) names.add(entry.name);
+    }
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+  }
+  return names;
 }
 
 async function requireProfile(profileName: string, activeProfile?: string): Promise<void> {
   assertValidProfileName(profileName);
-  // State and listings use the stored spelling. On case-insensitive volumes,
-  // access("work") alone would also let us delete or reload an active "Work".
-  let names: string[] = [];
-  try {
-    names = await readdir(getProfilesDir());
-  } catch (error) {
-    if (!isNotFound(error)) throw error;
-  }
-  if (!names.includes(profileName)) throw new Error(`Profile "${profileName}" does not exist`);
+  const names = await storedProfileNames();
+  if (!names.has(profileName)) throw new Error(`Profile "${profileName}" does not exist`);
 
   // Older switches could record the alias in state.json. Protect that directory
   // too, without treating two distinct profiles on a case-sensitive disk as one.
   if (activeProfile && profileName.toLowerCase() === activeProfile.toLowerCase() &&
-      !names.includes(activeProfile) && await profileExists(activeProfile)) {
+      !names.has(activeProfile) && await profileEntry(activeProfile)) {
     throw new Error(`"${profileName}" is active as "${activeProfile}". Switch to another profile first.`);
   }
 }
@@ -229,7 +237,7 @@ async function profileSummary(name: string, isActive: boolean): Promise<Settings
 export async function getActiveProfileStatus(includeProvider = false): Promise<ActiveProfileStatus & { provider?: string }> {
   return withSwitchLock(async () => {
     const { activeProfile: name } = await readState();
-    const exists = await profileExists(name);
+    const exists = (await profileEntry(name))?.isDirectory() ?? false;
     if (!includeProvider || !exists) return { name, exists };
     return { name, exists, provider: (await profileSummary(name, true)).providerId };
   });
@@ -248,32 +256,21 @@ export async function listProfiles(): Promise<ProfileInfo[]> {
 }
 
 async function listProfilesLocked(activeProfile: string): Promise<ProfileInfo[]> {
-  let entries;
-  try {
-    await ensurePrivateDir(getProfilesDir());
-    entries = await readdir(getProfilesDir(), { withFileTypes: true });
-  } catch (error) {
-    if (isNotFound(error)) return [];
-    throw error;
-  }
-
+  await ensurePrivateDir(getProfilesDir());
   const profiles: ProfileInfo[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    // Anything that is not a valid profile name was not created by cc-switch (and could not be addressed).
-    if (!validateProfileName(entry.name).valid) continue;
-    const isActive = entry.name === activeProfile;
+  for (const name of await storedProfileNames()) {
+    const isActive = name === activeProfile;
     let type: ProfileType = 'settings';
     try {
-      type = await getProfileType(entry.name);
+      type = await getProfileType(name);
     } catch {
       // A corrupt profile.json should not hide every other profile from the list.
     }
     profiles.push({
-      name: entry.name,
+      name,
       isActive,
       type,
-      summary: await profileSummary(entry.name, isActive),
+      summary: await profileSummary(name, isActive),
     });
   }
 
@@ -416,7 +413,7 @@ async function switchProfileLocked(targetProfile: string): Promise<SwitchResult>
  */
 export async function assertCanCreate(profileName: string): Promise<void> {
   assertValidProfileName(profileName);
-  if (await profileExists(profileName)) {
+  if (await profileEntry(profileName)) {
     throw new Error(`Profile "${profileName}" already exists`);
   }
   const state = await readState();
@@ -567,7 +564,7 @@ export async function renameProfile(oldName: string, newName: string): Promise<v
 async function renameProfileLocked(oldName: string, newName: string): Promise<void> {
   const currentState = await readState();
   await requireProfile(oldName, currentState.activeProfile);
-  if (await profileExists(newName)) {
+  if (await profileEntry(newName)) {
     throw new Error(`Profile "${newName}" already exists`);
   }
   if (newName === currentState.activeProfile) {
@@ -580,7 +577,7 @@ async function renameProfileLocked(oldName: string, newName: string): Promise<vo
     if (oldName === currentState.activeProfile) {
       await updateState({ activeProfile: newName });
     } else if (newName.toLowerCase() === currentState.activeProfile.toLowerCase() &&
-               await profileExists(currentState.activeProfile)) {
+               await profileEntry(currentState.activeProfile)) {
       // A previously missing active directory now resolves to the renamed profile.
       throw new Error(`"${newName}" is the name of the currently active profile. Choose another name.`);
     }
@@ -795,5 +792,3 @@ async function readSnapshotLocked(profileName: string): Promise<ProfileSnapshot>
     managedSources,
   };
 }
-
-export { profileExists };
