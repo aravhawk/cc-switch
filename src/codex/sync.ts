@@ -61,9 +61,16 @@ function server(doc: Document, path: string): Server | undefined {
 }
 
 function setting(doc: Document, key: string): Setting {
+  // A malformed container must not look like an upstream deletion.
+  const group = key.split('.')[0]!;
+  const container = doc.fields.get(group);
+  if (doc.arrayTables.has(group) || doc.arrayTables.has(key) ||
+      (group !== key && container && container.value.type !== 'TOMLInlineTable')) {
+    throw new Error('Invalid shared preference type.');
+  }
   if (key.startsWith(serverPrefix)) return server(doc, key);
   const value = doc.value(key);
-  if (value !== undefined && typeof value !== (key.startsWith('features.') ? 'boolean' : 'string')) {
+  if (value === undefined ? doc.has(key) : typeof value !== (key.startsWith('features.') ? 'boolean' : 'string')) {
     throw new Error('Invalid shared preference type.');
   }
   return value;
@@ -111,7 +118,12 @@ export async function syncAccount(target: Account, opts: Selection = {}, clean =
       const next = hash(incoming);
       const current = hash(local);
       const interrupted = old.pending?.[key];
-      const previous = interrupted && interrupted === (current ?? 'absent') ? current : old.base[key];
+      // Carry completed writes into the next checkpoint even if another file fails again.
+      if (interrupted === (current ?? 'absent')) {
+        if (current === undefined) delete old.base[key];
+        else old.base[key] = current;
+      }
+      const previous = old.base[key];
       if (current === previous) {
         if (next !== undefined) base[key] = next;
         if (current === next) return false;
@@ -131,6 +143,8 @@ export async function syncAccount(target: Account, opts: Selection = {}, clean =
       try {
         local = setting(original, key);
       } catch {
+        // Keep tracking the override if the user deletes this unsupported value later.
+        base[key] = old.base[key] ?? 'local';
         kept.push(key);
         continue;
       }

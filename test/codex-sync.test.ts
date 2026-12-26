@@ -73,3 +73,55 @@ it('removes deleted upstream fields and whole server tables without erasing comm
   await syncAccount(target);
   expect((await readFile(config, 'utf8')).trim()).toBe('# retained');
 });
+
+it('keeps sharing a feature when the source switches to inline TOML', async () => {
+  await writeFile(source, '[features]\nx=true\n');
+  await syncAccount(target, { prefs: 'features.x' });
+  await writeFile(source, 'features = { x = false, y = true }\n');
+  expect(await syncAccount(target)).toEqual([]);
+  expect(await readFile(config, 'utf8')).toBe('[features]\nx = false\n');
+});
+
+it('adds, updates and cleans shared flags alongside local inline features', async () => {
+  const local = 'features = { local=true } # keep\r\n';
+  await writeFile(config, local);
+  await writeFile(source, '[features]\nx=true\n');
+  await syncAccount(target, { prefs: 'features.x' });
+  expect(await readFile(config, 'utf8')).toContain('x = true');
+  await writeFile(source, '[features]\nx=false\n');
+  await syncAccount(target);
+  expect(await readFile(config, 'utf8')).toContain('x = false');
+  await syncAccount(target, {}, true);
+  expect(await readFile(config, 'utf8')).toMatch(/^features = \{ +local=true *\} # keep\r\n$/);
+});
+
+it('rejects non-standalone shared MCP definitions without removing the previous server', async () => {
+  await writeFile(source, '[mcp_servers.docs]\ncommand="docs"\n');
+  await syncAccount(target, { mcp: 'docs' });
+  const before = await readFile(config, 'utf8');
+  await writeFile(source, 'mcp_servers = { docs = { command="docs" } }\n');
+  await expect(syncAccount(target)).rejects.toThrow(/standalone MCP/);
+  expect(await readFile(config, 'utf8')).toBe(before);
+});
+
+it.each(['features = false', 'features = []', '[[features]]', '[[features.x]]', '[features.x]\ny = true'])(
+  'keeps a previously synced flag intact when the source has an invalid shape: %s', async invalid => {
+    await writeFile(source, '[features]\nx=true\n');
+    await syncAccount(target, { prefs: 'features.x' });
+    const before = await readFile(config, 'utf8');
+    await writeFile(source, invalid);
+    await expect(syncAccount(target)).rejects.toThrow(/Invalid shared preference type/);
+    expect(await readFile(config, 'utf8')).toBe(before);
+  }
+);
+
+it('respects a local deletion after skipping an unsupported local value', async () => {
+  await writeFile(source, 'model="one"\n');
+  await syncAccount(target, { prefs: 'model' });
+  await writeFile(config, 'model = { name="local" }\n');
+  expect(await syncAccount(target)).toEqual(['model']);
+  await writeFile(config, '');
+  await writeFile(source, 'model="two"\n');
+  expect(await syncAccount(target)).toEqual(['model']);
+  expect(await readFile(config, 'utf8')).toBe('');
+});
