@@ -30,7 +30,7 @@ import {
   symlink,
   unlink,
 } from 'node:fs/promises';
-import { isAbsolute, join, resolve, toNamespacedPath } from 'node:path';
+import { basename, isAbsolute, join, resolve, toNamespacedPath } from 'node:path';
 import { atomicWrite, isNotFound, PRIVATE_DIR_MODE, readTextIfExists } from './fs-utils.js';
 import { deleteKeychainLogin, type KeychainRemoval } from './keychain.js';
 import { withFileLock } from './lock.js';
@@ -149,6 +149,12 @@ function describeFsError(error: unknown, dir: string): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
+// On case-insensitive disks lstat can find a different profile's session, even
+// after that profile was deleted. Use the spelling shown by --list-isolated.
+async function hasExactIsolatedName(dir: string): Promise<boolean> {
+  return (await readdir(getParallelRoot())).includes(basename(dir));
+}
+
 async function ensureIsolatedDir(dir: string): Promise<void> {
   try {
     // atomicWrite follows dotfile links. In a parallel profile that could replace the live config.
@@ -156,6 +162,9 @@ async function ensureIsolatedDir(dir: string): Promise<void> {
     const entries = await Promise.all(paths.map(lstatOrUndefined));
     const link = paths.find((_, index) => entries[index]?.isSymbolicLink());
     if (link) throw new Error(`Cannot sync through a symbolic link at ${link}. Move the link aside and retry.`);
+    if (entries[0]?.isDirectory() && !await hasExactIsolatedName(dir)) {
+      throw new Error(`Another isolated directory differs only in case from "${basename(dir)}". Choose a different profile name.`);
+    }
     if (!entries[0]?.isDirectory()) await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
     // mkdir does not change existing directories, and umask can widen new ones on some systems.
     await chmod(getParallelRoot(), PRIVATE_DIR_MODE);
@@ -476,16 +485,20 @@ async function availableProfiles(): Promise<Set<string>> {
 }
 
 export async function inspectIsolated(profileName: string, profiles?: ReadonlySet<string>): Promise<IsolatedInfo | undefined> {
-  assertValidProfileName(profileName);
   const dir = getParallelDir(profileName);
   const info = await lstatOrUndefined(dir);
-  if (!info?.isDirectory()) return undefined;
+  if (!info?.isDirectory() || !await hasExactIsolatedName(dir)) return undefined;
+  return readIsolatedInfo(profileName, profiles ?? await availableProfiles());
+}
+
+async function readIsolatedInfo(profileName: string, profiles: ReadonlySet<string>): Promise<IsolatedInfo> {
+  const dir = getParallelDir(profileName);
   const marker = await readMarker(dir);
   const settings = await readTextIfExists(join(dir, 'settings.json'));
   return {
     name: profileName,
     dir,
-    profileExists: (profiles ?? await availableProfiles()).has(profileName),
+    profileExists: profiles.has(profileName),
     syncedAt: marker?.syncedAt || undefined,
     settingsChanged: settings !== undefined && marker !== undefined && sha256(settings) !== marker.settingsHash,
     hasSessions: (await nonEmptyDir(join(dir, 'projects'))) || (await lstatOrUndefined(join(dir, 'history.jsonl'))) !== undefined,
@@ -505,8 +518,10 @@ export async function listIsolated(): Promise<IsolatedInfo[]> {
   const result: IsolatedInfo[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !validateProfileName(entry.name).valid) continue;
-    const info = await inspectIsolated(entry.name, profiles);
-    if (info) result.push(info);
+    // The listing gives us the exact name. Recheck only that the directory still exists.
+    if ((await lstatOrUndefined(getParallelDir(entry.name)))?.isDirectory()) {
+      result.push(await readIsolatedInfo(entry.name, profiles));
+    }
   }
   return result.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -542,7 +557,9 @@ export async function cleanIsolated(profileName: string, options: CleanOptions =
   const dir = getParallelDir(profileName);
   return withDirLock(dir, async () => {
     const info = await lstatOrUndefined(dir);
-    if (!info?.isDirectory()) throw new Error(`Profile "${profileName}" has no isolated directory`);
+    if (!info?.isDirectory() || !await hasExactIsolatedName(dir)) {
+      throw new Error(`Profile "${profileName}" has no isolated directory`);
+    }
 
     if (options.purge) {
       // fs.rm does not follow symbolic links or junctions, so shared paths in the main config are safe.

@@ -351,6 +351,22 @@ describe('re-syncing an existing isolated directory', () => {
     await deleteProfile('Work');
     await createProfile('work');
     expect((await syncAllIsolated()).skipped).toEqual(['Work']);
+    if (await exists(getParallelDir('work'))) {
+      await expect(syncIsolated('work', { force: true })).rejects.toThrow(/isolated directory/i);
+    } else {
+      expect((await syncIsolated('work')).settings).toBe('created');
+    }
+    expect((await inspectIsolated('Work'))?.profileExists).toBe(false);
+  });
+
+  it('does not inspect or purge an isolated directory under a different spelling', async () => {
+    const { dir } = await syncIsolated('default');
+    const history = join(dir, 'history.jsonl');
+    await writeFile(history, 'session');
+    expect.soft(await inspectIsolated('Default')).toBeUndefined();
+    await expect.soft(cleanIsolated('Default', { purge: true })).rejects.toThrow(/no isolated directory/i);
+    expect.soft(keychain.calls).toEqual([]);
+    expect(await readFile(history, 'utf8')).toBe('session');
   });
 });
 
