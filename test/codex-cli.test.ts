@@ -68,6 +68,22 @@ it('requires explicit custom key forwarding and rejects explicit shared database
   await expect(codexEnv(target)).rejects.toThrow(/sqlite_home/);
 });
 
+it('checks Codex profile and config option values before launch', async () => {
+  await writeFile(join(target.home, 'review.config.toml'), 'sqlite_home="/outside"');
+  for (const args of [
+    ['-preview'], ['-p=review'], ['-c=sqlite_home="/outside"'], ['--config', ' sqlite_home = "/outside"'],
+  ]) {
+    await expect.soft(codexEnv(target, {}, args)).rejects.toThrow(/sqlite_home/);
+  }
+});
+
+it('forwards literal prompts that look like Codex settings', async () => {
+  await writeFile(join(target.home, 'review.config.toml'), 'sqlite_home="/outside"');
+  for (const args of [['exec', 'sqlite_home=example'], ['exec', '--', '--profile=review']]) {
+    await expect.soft(codexEnv(target, {}, args)).resolves.toBeDefined();
+  }
+});
+
 it('cleans only unchanged shared content and retains all account data', async () => {
   const shared = await sharedDirectory();
   await writeFile(join(shared, 'config.toml'), 'personality="friendly"');
