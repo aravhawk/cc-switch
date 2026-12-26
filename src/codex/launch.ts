@@ -6,13 +6,28 @@ import { readDocument, validatePermissions } from './config.js';
 const overrides = /^(?:.*_API_KEY|OPENAI_(?:BASE_URL|API_BASE|ORGANIZATION|ORG_ID|PROJECT|PROJECT_ID|API_KEY_PATH)|CODEX_(?:SQLITE_HOME|ACCESS_TOKEN|AUTH_TOKEN|MODEL|MODEL_PROVIDER|PROVIDER|BASE_URL|HOME_OVERRIDE)|AZURE_OPENAI_ENDPOINT|ANTHROPIC_(?:AUTH_TOKEN|BASE_URL))$/i;
 const variable = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+// Inspect only Codex options. Leave prompts and arguments after its own -- untouched.
+function launchOptions(args: string[]) {
+  let profile: string | undefined;
+  let sqliteHome = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') break;
+    const separate = arg === '-p' || arg === '--profile' || arg === '-c' || arg === '--config';
+    const value = separate ? args[++i] : /^(?:-[pc]=?|--(?:profile|config)=)(.*)$/s.exec(arg)?.[1];
+    if (value === undefined) continue;
+    if (arg.startsWith('-p') || arg.startsWith('--profile')) profile = value;
+    else if (/^\s*sqlite_home\s*=/.test(value)) sqliteHome = true;
+  }
+  return { profile, sqliteHome };
+}
+
 export async function codexEnv(account: Account, source = process.env, args: string[] = [], pass?: string) {
   const env: NodeJS.ProcessEnv = { ...source };
   const removed: string[] = [];
   const providerKeys = new Set<string>();
   const base = await readDocument(join(account.home, 'config.toml'));
-  const index = args.findIndex(arg => arg === '-p' || arg === '--profile' || arg.startsWith('--profile='));
-  const profile = index < 0 ? undefined : args[index]!.split('=')[1] ?? args[index + 1];
+  const { profile, sqliteHome } = launchOptions(args);
   const overlay = profile && /^[a-zA-Z0-9_-]+$/.test(profile)
     ? await readDocument(join(account.home, profile + '.config.toml')) : undefined;
   if (account.managed) {
@@ -20,7 +35,7 @@ export async function codexEnv(account: Account, source = process.env, args: str
       await checkPath(join(account.home, file), false, true);
     }
     validatePermissions(base, overlay);
-    if (base.has('sqlite_home') || overlay?.has('sqlite_home') || args.some(a => /^(?:-c|--config=)?sqlite_home\s*=/.test(a))) {
+    if (base.has('sqlite_home') || overlay?.has('sqlite_home') || sqliteHome) {
       throw new Error('Remove sqlite_home overrides to keep the Codex database isolated.');
     }
   }
