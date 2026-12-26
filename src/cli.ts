@@ -10,7 +10,7 @@ import {
   getActiveProfileStatus,
   getProfileConnection,
   getProfileDetails,
-  listProfiles,
+  getProfileListing,
   profileExists,
   refreshProfileFromTemplate,
   renameProfile,
@@ -449,7 +449,7 @@ async function runAction(action: Action, opts: CliOptions, passthrough: string[]
       });
       printCreateResult(result);
 
-      if (opts.verify) {
+      if (opts.verify && process.exitCode !== 130) {
         const ok = await printTestResult(name);
         if (!ok) process.exitCode = 1;
       }
@@ -484,10 +484,9 @@ async function runAction(action: Action, opts: CliOptions, passthrough: string[]
     }
 
     case 'current': {
-      const status = await getActiveProfileStatus();
+      const status = await getActiveProfileStatus(opts.json);
       if (opts.json) {
-        const details = status.exists ? await getProfileDetails(status.name) : undefined;
-        console.log(JSON.stringify({ name: status.name, exists: status.exists, provider: details?.summary.providerId ?? null }, null, 2));
+        console.log(JSON.stringify({ ...status, provider: status.provider ?? null }, null, 2));
       } else {
         console.log(formatCurrentLine(status.name, status.exists));
       }
@@ -495,7 +494,7 @@ async function runAction(action: Action, opts: CliOptions, passthrough: string[]
     }
 
     case 'list': {
-      const [status, profiles] = await Promise.all([getActiveProfileStatus(), listProfiles()]);
+      const { status, profiles } = await getProfileListing();
       if (opts.json) {
         console.log(JSON.stringify({
           active: status.name,
@@ -516,8 +515,7 @@ async function runAction(action: Action, opts: CliOptions, passthrough: string[]
     }
 
     case 'show': {
-      const name = typeof opts.show === 'string' ? opts.show : (await getActiveProfileStatus()).name;
-      const details = await getProfileDetails(name);
+      const details = await getProfileDetails(typeof opts.show === 'string' ? opts.show : undefined);
       if (opts.json) {
         console.log(JSON.stringify({
           name: details.name,

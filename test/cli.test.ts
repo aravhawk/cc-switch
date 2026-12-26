@@ -1,3 +1,5 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCommandLine } from '../src/cli.js';
 import { createSandbox, type Sandbox } from './helpers.js';
@@ -29,6 +31,51 @@ async function run(...args: string[]) {
 }
 
 describe('command line', () => {
+  it('does not replace the last good mirror with malformed live settings', async () => {
+    expect(await run('--create', 'active')).toBe(0);
+    const saved = join(sandbox.homeDir, 'profiles', 'active', 'settings.json');
+    const before = await readFile(saved, 'utf8');
+    await writeFile(sandbox.settingsPath, '{');
+    expect(await run('default')).toBe(1);
+    expect(err.join('')).toMatch(/settings.json.*valid JSON/);
+    expect(await readFile(saved, 'utf8')).toBe(before);
+    expect(await readFile(sandbox.settingsPath, 'utf8')).toBe('{');
+  });
+
+  it('lists healthy profiles even when another settings path is a directory', async () => {
+    expect(await run('--create', 'healthy')).toBe(0);
+    const damaged = join(sandbox.homeDir, 'profiles', 'default', 'settings.json');
+    await rm(damaged);
+    await mkdir(damaged);
+    out.length = 0;
+    expect(await run('--list', '--json')).toBe(0);
+    expect(JSON.parse(out.join('')).profiles).toMatchObject([
+      { name: 'healthy', active: true, provider: 'anthropic' },
+      { name: 'default', active: false, provider: null },
+    ]);
+  });
+
+  it.each([
+    ['settings.json', '{broken', /valid JSON/],
+    ['settings.json', '[]', /JSON object/],
+    ['profile.json', '{"type":"full","managedPaths":"skills"}', /profile.json/],
+    ['profile.json', '{"type":"full","managedPaths":[7]}', /profile.json/],
+    ['profile.json', 'null', /profile.json/],
+  ] as const)('refuses a damaged target before mirroring (%s, %s)', async (file, content, message) => {
+    expect(await run('--create', 'target')).toBe(0);
+    expect(await run('--create', 'active')).toBe(0);
+    const profiles = join(sandbox.homeDir, 'profiles');
+    const saved = join(profiles, 'active', 'settings.json');
+    const before = await readFile(saved, 'utf8');
+    await sandbox.writeSettings({ edited: true });
+    await writeFile(join(profiles, 'target', file), content);
+    expect(await run('target')).toBe(1);
+    expect(err.join('')).toMatch(message);
+    expect(await sandbox.readSettings()).toEqual({ edited: true });
+    expect(await readFile(saved, 'utf8')).toBe(before);
+    expect(JSON.parse(await readFile(join(sandbox.homeDir, 'state.json'), 'utf8')).activeProfile).toBe('active');
+  });
+
   it('returns false when there are no arguments so interactive mode can start', async () => {
     expect(await runCommandLine([])).toBe(false);
   });
