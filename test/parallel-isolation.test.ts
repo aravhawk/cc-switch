@@ -52,6 +52,22 @@ it.each(['sync', 'clean'])('%s keeps a shared link redirected by the session', a
   expect(await readFile(join(link, 'mine.md'), 'utf8')).toBe('local');
 });
 
+it('isolates a managed directory even when the live path is a link', async () => {
+  const source = join(sandbox.claudeDir, 'my-skills');
+  await mkdir(source);
+  await writeFile(join(source, 'mine.md'), 'original');
+  await symlink(source, join(sandbox.claudeDir, 'skills'), 'junction');
+  await createProfile('work', { full: true, managedPaths: ['skills'] });
+  await writeFile(join(source, 'mine.md'), 'live');
+
+  const { dir } = await syncIsolated('work');
+  const copy = join(dir, 'skills', 'mine.md');
+  expect(await readFile(copy, 'utf8')).toBe('live');
+  await writeFile(copy, 'session');
+  expect(await readFile(join(source, 'mine.md'), 'utf8')).toBe('live');
+  expect(await readFile(join(sandbox.homeDir, 'profiles', 'work', 'skills', 'mine.md'), 'utf8')).toBe('original');
+});
+
 it('refreshes an untouched link when the main config moves', async () => {
   await mkdir(join(sandbox.claudeDir, 'skills'));
   const { dir } = await syncIsolated('default');
