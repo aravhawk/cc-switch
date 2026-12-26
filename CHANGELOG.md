@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.1] - 2026-12-26
+
+### Fixed
+- Claude profile commands leave unrelated files alone. Isolated sync skips sessions without an exact profile name match. (#46)
+- Claude session inspection, sync and cleanup require the exact directory name, so a typo in capitalization cannot overwrite settings or purge another session's history. (#47)
+- Adding a Codex provider preserves existing entries and comments in inline TOML tables. MCP sync now rejects inline server maps with a clear error. (#48)
+
 ## 5.0.0 (2026-12-26)
 
 **Breaking:** cc-switch now requires Node.js 26 or newer.

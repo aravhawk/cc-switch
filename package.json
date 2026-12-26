@@ -1,6 +1,6 @@
 {
   "name": "@aravhawk/cc-switch",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "description": "Switch Claude Code providers and Codex CLI accounts, or run them in parallel",
   "type": "module",
   "bin": {
