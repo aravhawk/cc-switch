@@ -64,3 +64,20 @@ it('leaves the original intact on parse or atomic rename failure', async () => {
   await expect(editConfig(target, { model: 'new' })).rejects.toThrow(/interrupted/);
   expect(await readFile(file, 'utf8')).toBe('model = "old"');
 });
+
+it('edits inline flags without changing neighboring tokens or comments', async () => {
+  const text = 'features = { "x" = false, local = true } # pinned\r\n';
+  await writeFile(file, text);
+  await editConfig(target, { feature: ['x=true'] });
+  expect(await readFile(file, 'utf8')).toBe(text.replace('false', 'true'));
+});
+
+it.each([
+  ['{ x=true }', '{  }'],
+  ['{ local=false, x=true }', '{ local=false  }'],
+  ['{ x=true, # keep,\n local=false, }', '{  # keep,\n local=false, }'],
+  ['{ local=false, x=true, }', '{ local=false,  }'],
+])('removes only the selected inline flag and one separator from %s', (before, after) => {
+  const doc = new Document('features = ' + before);
+  expect(doc.set('features.x', undefined).text).toBe('features = ' + after);
+});
