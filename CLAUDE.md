@@ -14,14 +14,14 @@ pnpm check            # typecheck + test + build (CI runs it before publishing)
 pnpm audit            # dependency advisories; must stay clean
 
 node dist/index.js [command]   # run the built CLI
-pnpm link --global             # install globally for manual testing
+npm link                       # after build: put this checkout's cc-switch on PATH
 
 pnpm release:patch|minor|major # bump, push tag, create GitHub release (CI publishes to npm)
 ```
 
 ## Architecture Overview
 
-A TypeScript CLI that swaps Claude Code configuration profiles. Settings-only profiles swap `~/.claude/settings.json`; full profiles also swap chosen paths (CLAUDE.md, agents/, skills/, ...). Profiles are usually created from a provider template that writes the `env` block Claude Code needs for that endpoint. User-facing behavior is documented in README.md.
+A TypeScript CLI that swaps Claude Code configuration profiles. Settings-only profiles swap `~/.claude/settings.json`; full profiles also swap chosen paths (CLAUDE.md, agents/, skills/, ...). Profiles are usually created from a provider template that writes the `env` block Claude Code needs for that endpoint. It also manages separate Codex CLI accounts (`cc-switch codex`). User-facing behavior is documented in README.md.
 
 ### Module Structure (`src/`)
 
@@ -37,6 +37,8 @@ A TypeScript CLI that swaps Claude Code configuration profiles. Settings-only pr
 - **connection-test.ts**: one-request probe of a profile's endpoint (`--test`, `--verify`), plus `validateBaseUrl`.
 - **api-key.ts**: API key input sources (`--api-key-env`, `--api-key-stdin`, `CC_SWITCH_API_KEY`, `--api-key`).
 - **paths.ts**: all filesystem locations, resolved lazily (honors `CLAUDE_CONFIG_DIR` and `CC_SWITCH_HOME`); managed path definitions.
+- **codex/**: `cc-switch codex`. Account registry (`accounts.ts`), native config edits that preserve the rest of the file (`config.ts`, `toml.ts`), shared instructions and settings (`sync.ts`), launching and environment filtering (`launch.ts`), command line and menu (`cli.ts`, `menu.ts`).
+- **core/**: shared helpers for shell env and process launch (`launcher.ts`), locked registry files (`registry.ts`), and reversible path replacement and hashing (`sync.ts`).
 - **fs-utils.ts**: `atomicWrite` (private mode, symlink aware, unique temp file) and helpers.
 - **state.ts**, **validation.ts**, **types.ts**, **ui.ts** (colors and table formatting via picocolors).
 
@@ -71,7 +73,7 @@ The whole switch runs under the **switch lock** (`withSwitchLock`, `$CC_SWITCH_H
 - Model IDs go stale quickly. When changing defaults, re-read the provider's current docs. Providers that host many models set `requiresModel` instead of guessing.
 - Auth styles: `token` (ANTHROPIC_AUTH_TOKEN), `api-key` (ANTHROPIC_API_KEY), `both`, `none` (local, writes a placeholder token), `native` (Anthropic/Bedrock/Vertex/Foundry; no base URL or key).
 - Legacy v3 template names (`anthropic`, `claude`, `moonshot`, `kimi`, `zai`, `glm`, `minimax`) must keep resolving. `moonshot` and `kimi` mean Kimi Code.
-- Add new providers to the README table; a test fails if one is missing.
+- Add new providers to the README provider list; a test fails if one is missing.
 
 ### Data Layout
 
@@ -90,7 +92,7 @@ TypeScript 7 does not auto-load `@types/*`; `tsconfig.json` lists `"types": ["no
 - **Package manager**: pnpm only
 - **Node**: 26+
 - **No non-ASCII** in code or CLI output (clack draws its own frame; we add nothing beyond ASCII)
-- **Runtime dependencies**: keep minimal (`@clack/prompts`, `commander`, `picocolors`)
+- **Runtime dependencies**: keep minimal (`@clack/prompts`, `commander`, `picocolors`, `toml-eslint-parser`)
 - Keep `pnpm audit` clean; update dependencies rather than adding overrides where possible
 
 ## Key Implementation Rules
@@ -124,5 +126,5 @@ Renaming to the same name is a successful no-op ("Profile name unchanged").
 
 CI (`.github/workflows/ci.yml`) runs typecheck, tests and build on Node 26 across Linux, macOS and Windows, plus a weekly `pnpm audit`. Publishing is automated: `pnpm release:*` creates a GitHub release and `.github/workflows/publish.yml` publishes to npm with trusted publishing (OIDC) and provenance. Before releasing:
 1. `pnpm check` and `pnpm audit` pass
-2. README provider table and CHANGELOG.md are current
+2. README provider list and CHANGELOG.md are current
 3. Provider defaults were re-verified against provider docs if more than a few weeks old
