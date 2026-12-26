@@ -31,6 +31,7 @@ import {
   unlink,
 } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve, toNamespacedPath } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { atomicWrite, isNotFound, PRIVATE_DIR_MODE, readTextIfExists } from './fs-utils.js';
 import { deleteKeychainLogin, type KeychainRemoval } from './keychain.js';
 import { withFileLock } from './lock.js';
@@ -249,9 +250,9 @@ async function syncSettings(
 
   // Changed inside the session (permission rules, /model, ...) or never written by cc-switch: keep
   // those changes, but the provider, endpoint, key and login settings always come from the profile.
-  let merged: string;
+  let session;
   try {
-    merged = serializeSettings(overlayProviderSettings(parseSettings(current), parseSettings(profileText)));
+    session = parseSettings(current);
   } catch {
     await atomicWrite(path, profileText);
     return {
@@ -260,8 +261,11 @@ async function syncSettings(
       warning: 'The isolated settings.json was not valid JSON; it was replaced with the profile\'s settings.',
     };
   }
-  // Compared after normalizing, so a profile file formatted differently does not count as a change.
-  const sessionOverrides = merged !== serializeSettings(parseSettings(profileText));
+  const profile = parseSettings(profileText);
+  const settings = overlayProviderSettings(session, profile);
+  // Object key order alone must not pin the session to an old profile.
+  const sessionOverrides = !isDeepStrictEqual(settings, profile);
+  const merged = serializeSettings(settings);
   if (merged === current) return { outcome: 'unchanged', hash: sha256(current), sessionOverrides };
   await atomicWrite(path, merged);
   return { outcome: 'merged', hash: sha256(merged), sessionOverrides };
