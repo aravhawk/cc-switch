@@ -83,7 +83,13 @@ export async function withFileLock<T>(lockPath: string, options: FileLockOptions
       }
       if (errorCode(error) !== 'EEXIST') throw error;
       if (await isStaleLock(lockPath, options.staleMs)) {
-        await rm(lockPath, { force: true });
+        // Several waiters can observe the same dead owner. Serialize the recheck and
+        // removal so a late waiter cannot unlink a lock acquired after the first removal.
+        // Use the same protocol in case the process doing recovery also crashes.
+        const recovery = { ...options, timeoutMs: Math.max(0, deadline - Date.now()) };
+        await withFileLock(`${lockPath}.reap`, recovery, async () => {
+          if (await isStaleLock(lockPath, options.staleMs)) await rm(lockPath, { force: true });
+        });
         continue;
       }
       if (Date.now() > deadline) throw new Error(options.busyMessage);
