@@ -25,6 +25,9 @@ beforeAll(async () => {
       if (req.url !== '/v1/messages') return json(404, { error: { message: 'no route' } });
       const authorized = req.headers.authorization === 'Bearer good' || req.headers['x-api-key'] === 'good';
       if (!authorized) return json(401, { error: { message: 'bad key bad-secret-value' } });
+      if (body.model === 'login-page') return res.end('<html>Sign in</html>');
+      if (body.model === 'gateway-error') return json(200, { type: 'error', error: { message: 'gateway failed' } });
+      if (body.model === 'truncated') return res.end('{"type":"message","content":[');
       if (body.model === 'forced-thinking') return json(400, { error: { message: 'only type=enabled is allowed' } });
       if (body.model === 'missing') return json(404, { error: { message: 'model not found' } });
       return json(200, { type: 'message', content: [{ type: 'text', text: 'ok' }] });
@@ -55,6 +58,11 @@ describe('testConnection', () => {
     expect(result.status).toBe('ok');
     expect(seen[0]!.headers['x-api-key']).toBe('good');
     expect(seen[0]!.headers.authorization).toBeUndefined();
+  });
+
+  it.each(['login-page', 'gateway-error', 'truncated'])('rejects an HTTP 200 %s response', async model => {
+    const result = await testConnection({ baseUrl: base, apiKey: 'good', models: { main: model } });
+    expect(result).toMatchObject({ status: 'unreachable', httpStatus: 200, model });
   });
 
   it('reports a rejected key without echoing the key', async () => {
