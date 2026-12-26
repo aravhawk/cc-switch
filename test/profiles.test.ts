@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -146,7 +146,6 @@ describe('file safety', () => {
   });
 
   it.skipIf(process.platform === 'win32')('writes through a symlinked settings.json instead of replacing it', async () => {
-    const { rename } = await import('node:fs/promises');
     const real = join(sandbox.claudeDir, 'dotfiles-settings.json');
     await rename(sandbox.settingsPath, real);
     await symlink(real, sandbox.settingsPath);
@@ -154,6 +153,24 @@ describe('file safety', () => {
     expect((await lstat(sandbox.settingsPath)).isSymbolicLink()).toBe(true);
     expect(JSON.parse(await readFile(real, 'utf-8')).env.ANTHROPIC_BASE_URL).toContain('kimi');
   });
+
+  it.skipIf(process.platform === 'win32').each(['state.json', join('profiles', 'work', 'settings.json')])(
+    'stops create without overwriting the default profile or a broken %s link',
+    async relativePath => {
+      await createProfile('work');
+      const saved = join(sandbox.homeDir, 'profiles', 'default', 'settings.json');
+      const original = await readFile(saved, 'utf-8');
+      await sandbox.writeSettings({ model: 'work' });
+      const link = join(sandbox.homeDir, relativePath);
+      await rename(link, link + '.bak');
+      await symlink('missing.json', link);
+
+      await expect(createProfile('team')).rejects.toThrow(/broken symlink/i);
+      expect(await readFile(saved, 'utf-8')).toBe(original);
+      expect((await lstat(link)).isSymbolicLink()).toBe(true);
+      expect(await exists(join(sandbox.homeDir, 'profiles', 'team'))).toBe(false);
+    }
+  );
 
   it('leaves no temp files behind', async () => {
     await createProfile('a');
